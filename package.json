@@ -1,0 +1,26 @@
+{
+  "name": "@bunnarin/plugin-better-acl",
+  "displayName": "Better access control",
+  "displayName.zh-CN": "增强权限控制",
+  "description": "Extends the built-in access control with reusable allow and deny rules for reading, writing and linking records. Requires the built-in access control plugin to stay enabled.",
+  "description.zh-CN": "扩展内置权限控制：可复用的允许与拒绝规则，覆盖数据的读取、写入和关联。需要保持内置权限控制插件启用。",
+  "version": "2.2.60",
+  "license": "Apache-2.0",
+  "main": "./dist/server/index.js",
+  "keywords": [
+    "Users & permissions"
+  ],
+  "peerDependencies": {
+    "@nocobase/acl": "2.x",
+    "@nocobase/actions": "2.x",
+    "@nocobase/client": "2.x",
+    "@nocobase/client-v2": "2.x",
+    "@nocobase/data-source-manager": "2.x",
+    "@nocobase/database": "2.x",
+    "@nocobase/plugin-acl": "2.x",
+    "@nocobase/plugin-data-source-manager": "2.x",
+    "@nocobase/server": "2.x",
+    "@nocobase/test": "2.x",
+    "@nocobase/utils": "2.x"
+  }
+}
