@@ -6,7 +6,7 @@
   "description.zh-CN": "扩展内置权限控制：可复用的允许与拒绝规则，覆盖数据的读取、写入和关联。需要保持内置权限控制插件启用。",
   "version": "2.2.60",
   "license": "Apache-2.0",
-  "main": "./dist/server/index.js",
+  "main": "dist/server/index.js",
   "keywords": [
     "Users & permissions"
   ],
@@ -22,5 +22,12 @@
     "@nocobase/server": "2.x",
     "@nocobase/test": "2.x",
     "@nocobase/utils": "2.x"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bunnarin/plugin-better-acl.git"
   }
 }

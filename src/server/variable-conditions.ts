@@ -146,5 +146,6 @@ function variableResult(collection: Collection, id: string): Filter {
 
 export const matchNothing = (collection: Collection) => variableResult(collection, 'none');
 
-export const always = { [Op.or]: [{ [Op.is]: null }, { [Op.not]: null }] };
-export const never = { [Op.and]: [{ [Op.is]: null }, { [Op.not]: null }] };
+// The annotations let the build write type declarations. Sequelize does not export the types of its operators.
+export const always: object = { [Op.or]: [{ [Op.is]: null }, { [Op.not]: null }] };
+export const never: object = { [Op.and]: [{ [Op.is]: null }, { [Op.not]: null }] };
