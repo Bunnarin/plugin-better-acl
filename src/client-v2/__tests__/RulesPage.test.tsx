@@ -81,6 +81,12 @@ const choose = async (label: string, option: string) => {
   fireEvent.click(await screen.findByText(option, { selector: '.ant-select-item-option-content' }));
 };
 
+const next = async (step: string) => {
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  await waitFor(() => expect(document.querySelector('.ant-steps-item-active').textContent).toContain(step));
+};
+const setTitle = (value: string) => fireEvent.change(screen.getByLabelText('Title'), { target: { value } });
+
 describe('RulesPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -125,14 +131,19 @@ describe('RulesPage', () => {
     renderPage();
     await screen.findByText('Teachers edit');
     fireEvent.click(screen.getByRole('button', { name: /Add rule/ }));
-    fireEvent.change(await screen.findByLabelText('Title'), { target: { value: 'New' } });
+    await screen.findByLabelText('Title');
+    expect(screen.queryByLabelText('Replace inherited permissions for these actions')).toBeNull();
     await choose('Collection', 'Students (students)');
-    fireEvent.click(await screen.findByRole('button', { name: 'Select all except foreign keys' }));
     fireEvent.mouseDown(screen.getByLabelText('Roles'));
     await screen.findByText('Teacher', { selector: '.ant-select-item-option-content' });
     expect(screen.queryByText('Root', { selector: '.ant-select-item-option-content' })).toBeNull();
     fireEvent.click(screen.getByText('Teacher', { selector: '.ant-select-item-option-content' }));
+    expect(screen.queryByText(/this is a rule of the collection/)).toBeNull();
     fireEvent.click(screen.getByLabelText('Replace inherited permissions for these actions'));
+    await next('Fields and records');
+    fireEvent.click(screen.getByRole('button', { name: 'Select all except foreign keys' }));
+    await next('Title and status');
+    setTitle('New');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(rules.create).toHaveBeenCalledWith({
@@ -160,13 +171,50 @@ describe('RulesPage', () => {
     renderPage();
     await screen.findByText('Teachers edit');
     fireEvent.click(screen.getByRole('button', { name: /Add rule/ }));
-    fireEvent.change(await screen.findByLabelText('Title'), { target: { value: 'New' } });
+    await screen.findByLabelText('Title');
     await choose('Collection', 'Students (students)');
-    fireEvent.click(await screen.findByRole('button', { name: 'Select all except foreign keys' }));
+    await next('Fields and records');
+    fireEvent.click(screen.getByRole('button', { name: 'Select all except foreign keys' }));
     fireEvent.click(await screen.findByRole('button', { name: /Add condition$/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('Complete or remove every condition');
-    expect(rules.create).not.toHaveBeenCalled();
+    expect(document.querySelector('.ant-steps-item-active').textContent).toContain('Fields and records');
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  }, 30000);
+
+  it('makes a rule without roles a rule of the collection, and a deny rule without fields cover the record', async () => {
+    renderPage();
+    await screen.findByText('Teachers edit');
+    fireEvent.click(screen.getByRole('button', { name: /Add rule/ }));
+    fireEvent.click(await screen.findByLabelText('Deny'));
+    expect(screen.getByText(/this is a rule of the collection/)).toBeTruthy();
+    // The collection is still missing.
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('This field is required');
+    await choose('Collection', 'Students (students)');
+    await next('Fields and records');
+    await next('Title and status');
+    setTitle('Closed');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(rules.create).toHaveBeenCalled());
+    expect(rules.create.mock.calls[0][0].values).toMatchObject({
+      effect: 'deny',
+      fields: null,
+      isDefault: true,
+      overridesInherited: false,
+      roles: [],
+    });
+  }, 30000);
+
+  it('shows the step with the mistake when saving from another step', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit: Teachers edit' }));
+    await screen.findByLabelText('Title');
+    setTitle(' ');
+    expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('textbox', { name: 'Title' })).toBeTruthy();
+    expect(rules.update).not.toHaveBeenCalled();
   }, 30000);
 
   it('asks for an error message only on deny rules', async () => {
@@ -189,6 +237,7 @@ describe('RulesPage', () => {
     // The pickers show the titles of the saved variables, not their paths.
     expect(await screen.findByDisplayValue('Current role')).toBeTruthy();
     expect(await screen.findByDisplayValue(/Variables and secrets.*CAMPUS/)).toBeTruthy();
+    await next('Fields and records');
     fireEvent.click(screen.getByText('Add condition'));
     await waitFor(() => expect(screen.getAllByPlaceholderText('Select field')).toHaveLength(3));
     fireEvent.focus(screen.getAllByPlaceholderText('Select field')[2]);
@@ -208,6 +257,8 @@ describe('RulesPage', () => {
     rules.list.mockResolvedValue({ data: { data: [{ ...rule, condition }], meta: { count: 1 } } });
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit: Teachers edit' }));
+    await screen.findByLabelText('Title');
+    await next('Fields and records');
     // Fails when there is one for each row.
     fireEvent.mouseDown(
       await screen.findByRole('combobox', { name: 'Related records that must match' }, { timeout: 5000 }),
@@ -222,8 +273,9 @@ describe('RulesPage', () => {
 
   it('suggests existing rules for the same collection and action, and adds the roles to a reused one', async () => {
     const other = { ...rule, id: '2', title: 'Teachers delete', actions: ['destroy'] };
+    const shared = { ...rule, id: '3', title: 'Everyone reads', isDefault: true, roles: [] };
     roles.list.mockResolvedValue({ data: { data: ['teacher', 'assistant'].map((name) => ({ name, title: name })) } });
-    rules.list.mockResolvedValue({ data: { data: [rule, other], meta: { count: 2 } } });
+    rules.list.mockResolvedValue({ data: { data: [rule, other, shared], meta: { count: 3 } } });
     renderPage();
     await screen.findByText('Teachers edit');
     fireEvent.click(screen.getByRole('button', { name: /Add rule/ }));
@@ -231,9 +283,12 @@ describe('RulesPage', () => {
     await choose('Roles', 'assistant');
     expect(screen.queryByText('Reuse an existing rule?')).toBeNull();
     await choose('Collection', 'Students (students)');
-    fireEvent.click(await screen.findByRole('button', { name: 'Reuse: Teachers edit' }));
+    const reuse = await screen.findByRole('button', { name: 'Reuse: Teachers edit' });
     // The preselected actions are "get" and "list".
     expect(screen.queryByRole('button', { name: 'Reuse: Teachers delete' })).toBeNull();
+    // Adding roles would take the rule away from everyone else.
+    expect(screen.queryByRole('button', { name: 'Reuse: Everyone reads' })).toBeNull();
+    fireEvent.click(reuse);
     await screen.findByText(/You are reusing an existing rule/);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(rules.update).toHaveBeenCalled());
@@ -306,6 +361,8 @@ describe('RulesPage', () => {
   it('keeps a condition that the visual editor cannot show', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit: Teachers edit' }));
+    await screen.findByLabelText('Title');
+    await next('Fields and records');
     const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Condition' });
     expect(editor.value).toBe(JSON.stringify(rule.condition, null, 2));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));

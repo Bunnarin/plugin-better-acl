@@ -14,21 +14,6 @@ A rule belongs to one collection and can be used by many roles.
 
 Manage rules in the settings under **Users & Permissions > Permission rules**. The page is separate from **Roles & Permissions**, which still manages roles, menus, system permissions and the built-in permissions. It needs the `pm.better-acl.rules` permission. Its holders can only change roles within their own permissions, see [Escalation prevention](#escalation-prevention).
 
-Rules can also be managed through the `betterAclRules` resource:
-
-```http
-POST /api/betterAclRules:create
-{
-  "title": "Teachers edit their own students",
-  "collectionName": "students",
-  "effect": "allow",
-  "actions": ["get", "list", "update"],
-  "condition": { "teacherId": "{{$user.id}}" },
-  "fields": ["code", "score", "person"],
-  "roles": ["teacher"]
-}
-```
-
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `title` | required | Shown when the rule blocks a request, unless `message` is set |
@@ -40,7 +25,7 @@ POST /api/betterAclRules:create
 | `enabled` | `true` | |
 | `dataSourceKey` | `main` | Data source of the collection |
 | `maxPageSize` | `null` | Most records one list request may return. `null` means no limit |
-| `isDefault` | `false` | Applies to every role without its own or inherited permissions on the collection |
+| `isDefault` | `false` | Makes it a rule of the collection: it applies to every role without its own or inherited permissions there. The page sets this when no role is selected. It is not derived from an empty `roles`, so a rule whose last role is deleted applies to nobody |
 | `overridesInherited` | `false` | For its actions, the roles of the rule inherit nothing on the collection |
 | `allowNewFields` | `false` | Add new fields to an allow rule when they are created (main data source only). Foreign keys are never added |
 

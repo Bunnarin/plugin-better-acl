@@ -51,16 +51,21 @@ export function SimilarRules({ dataSourceKey, collectionName, actions, onReuse }
             rowKey="id"
             renderItem={(rule) => (
               <List.Item
-                actions={[
-                  <Button
-                    key="reuse"
-                    size="small"
-                    aria-label={`${t('Reuse')}: ${rule.title}`}
-                    onClick={() => onReuse(rule)}
-                  >
-                    {t('Reuse')}
-                  </Button>,
-                ]}
+                // Adding roles to a rule of the collection would take it away from all other roles.
+                actions={
+                  rule.isDefault
+                    ? undefined
+                    : [
+                        <Button
+                          key="reuse"
+                          size="small"
+                          aria-label={`${t('Reuse')}: ${rule.title}`}
+                          onClick={() => onReuse(rule)}
+                        >
+                          {t('Reuse')}
+                        </Button>,
+                      ]
+                }
               >
                 <Space size={4} wrap>
                   <Tag color={rule.effect === 'allow' ? 'green' : 'red'}>
