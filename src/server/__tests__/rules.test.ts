@@ -59,12 +59,14 @@ describe('rules', () => {
     expect((await students.list({ paginate: false })).status).toBe(200);
 
     await allowReading(app, 'teacher', 'students', { fields: ['code'], maxPageSize: 1 });
-    expect((await students.list({ pageSize: 2 })).status).toBe(400);
-    expect((await students.list({ pageSize: '1e9' } as object)).status).toBe(400);
-    expect((await students.list({ pageSize: -1 })).status).toBe(400);
-    expect((await students.list({ paginate: false })).status).toBe(400);
-    expect((await students.list({ paginate: false, filter: { code: 'S1' } })).status).toBe(200);
-    expect((await students.list()).body.data).toHaveLength(1);
+    const sorted = { sort: ['code'] };
+    const requests = [{}, ...[2, '1e9', 0, -1, 0.5, 'x'].map((pageSize) => ({ pageSize })), { paginate: false }];
+    for (const request of requests) {
+      const { status, body } = await students.list({ ...sorted, ...request } as object);
+      expect([status, body.data.map(({ code }) => code), body.meta.count]).toEqual([200, ['S1'], 2]);
+    }
+    const second = await students.list({ ...sorted, page: 2, pageSize: 100 });
+    expect(second.body.data.map(({ code }) => code)).toEqual(['S2']);
   });
 
   it('adds up the access of several roles', async () => {

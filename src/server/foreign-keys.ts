@@ -10,6 +10,16 @@ export function relationsStoredIn(collection: Collection, attribute: string): st
     .map(([name]) => name);
 }
 
+/** Whether a many-to-many relation stores its links in this collection. */
+export function storesLinks(collection: Collection): boolean {
+  return [...collection.db.collections.values()].some((other) =>
+    Object.values(other.model.associations).some((association) => {
+      const { through } = association as { through?: { model: { name: string } } };
+      return association.associationType === 'BelongsToMany' && through?.model.name === collection.model.name;
+    }),
+  );
+}
+
 /**
  * The isForeignKey option is missing on keys that were created together with their collection, so association
  * definitions on both sides of the relation are checked as well.

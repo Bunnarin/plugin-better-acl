@@ -265,7 +265,7 @@ The rule engine moves here from Phase 3, because write and relation permissions 
 
 1. A conservative subset check covering data policy, snippets, general permissions and routes.
 2. Enforced on every path: `users:create/update` with roles, `users.roles` and `roles.users` add/set/remove/toggle, default-role changes, role, policy and inheritance edits, and department roles. `root` can never be assigned through the API.
-3. UI: an "effective permissions" view. The inheritance editor shipped with Phase 3 and the rule editor with Phase 2, for both the v1 and v2 settings.
+3. UI: an "effective permissions" view, which now also contains the inheritance editor from Phase 3, and checks of the saved rules. The rule editor shipped with Phase 2, for both the v1 and v2 settings.
 4. `roles:check` additions, so buttons match the server.
 
 **Unit tests:** subset check, including "cannot prove, so refuse"; editor components.

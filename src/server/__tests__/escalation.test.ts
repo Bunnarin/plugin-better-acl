@@ -214,6 +214,17 @@ describe('escalation prevention', () => {
     expect(await status(admin.resource('users.roles', target).add({ values: ['heir'] }))).toBe(REFUSED);
   });
 
+  it('compares linking only on collections that store links', async () => {
+    const values = { actions: ['get'], fields: ['id'] };
+    await createRule(app, 'office', { ...values, collectionName: 'badges' });
+    await createRole(app, 'empty', []);
+    const add = () => status(admin.resource('users.roles', target).add({ values: ['empty'] }));
+    expect(await add()).toBe(200);
+    await status(admin.resource('users.roles', target).remove({ values: ['empty'] }));
+    await createRule(app, 'office', { ...values, collectionName: 'enrolments' });
+    expect(await add()).toBe(REFUSED);
+  });
+
   it('does not restrict what the server does on its own', async () => {
     app.db.on('persons.afterCreate', (_model, { transaction }) =>
       app.db.getRepository('users').update({ filterByTk: target, values: { roles: ['strong'] }, transaction }),

@@ -3,15 +3,17 @@ import { Plugin } from '@nocobase/server';
 import { AccessResolver } from './access';
 import { INHERITANCE_COLLECTION, NAMESPACE, RULE_COLLECTION, RULE_ROLE_COLLECTION } from './constants';
 import { DENIED_BY_OPERATOR, denyConditions, registerDenyOperator } from './deny-conditions';
+import { checkPolicy } from './checks';
 import type { AccessError } from './errors';
 import { isForeignKeyField } from './foreign-keys';
 import { type RoleParents, validateParents } from './inheritance';
 import { effectivePermissions } from './escalation/effective';
 import { createEscalationGuard, watchRoles } from './escalation/guard';
 import { PolicySnapshot } from './escalation/snapshot';
-import { createChartGuard, createReadGuard, createRolesCheck, limitUnpagedList } from './middlewares';
+import { createChartGuard, createReadGuard, createRolesCheck } from './middlewares';
 import { createDenyContext, createRoleInheritance } from './request';
 import { RuleStore, validateRule } from './rule-store';
+import { createUploadGuard } from './uploads';
 import { createWriteGuard } from './write/write-guard';
 
 interface HookOptions {
@@ -59,6 +61,7 @@ export class PluginBetterAclServer extends Plugin {
         `${RULE_COLLECTION}.roles:*`,
         `${INHERITANCE_COLLECTION}:*`,
         'betterAclEffective:get',
+        'betterAclEffective:check',
         'roles:list',
       ],
     });
@@ -89,7 +92,6 @@ export class PluginBetterAclServer extends Plugin {
         before: first,
       });
       acl.use(createReadGuard(resolver), { tag: 'better-acl-read', after: 'allow-manager', before: 'core' });
-      acl.use(limitUnpagedList, { tag: 'better-acl-limit', after: 'core' });
     });
 
     const load = (transaction?: Transaction) => this.loadPolicy(transaction);
@@ -108,10 +110,18 @@ export class PluginBetterAclServer extends Plugin {
           ctx.body = effectivePermissions(snapshot, role);
           await next();
         },
+        check: async (ctx, next) => {
+          ctx.body = checkPolicy(await this.loadPolicy());
+          await next();
+        },
       },
     });
 
     this.app.resourceManager.use(createChartGuard(getResolver), { tag: 'better-acl-charts', after: 'acl' });
+    this.app.resourceManager.use(
+      createUploadGuard(this.app, () => [...this.resolvers.values()]),
+      { tag: 'better-acl-uploads', after: 'acl' },
+    );
     this.app.use((_ctx, next) => denyConditions.run(next), { tag: 'better-acl-storage', before: 'dataSource' });
     this.app.use(createRolesCheck(this.app, this.store, getResolver), {
       tag: 'better-acl-roles-check',

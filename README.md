@@ -24,7 +24,7 @@ Manage rules in the settings under **Users & Permissions > Permission rules**. T
 | `message` | `null` | Error message. The page only offers it for deny rules |
 | `enabled` | `true` | |
 | `dataSourceKey` | `main` | Data source of the collection |
-| `maxPageSize` | `null` | Most records one list request may return. `null` means no limit |
+| `maxPageSize` | `null` | Most records one list request returns, also when it asks for more or for all of them. `null` means no limit |
 | `isDefault` | `false` | Makes it a rule of the collection: it applies to every role without its own or inherited permissions there. The page sets this when no role is selected. It is not derived from an empty `roles`, so a rule whose last role is deleted applies to nobody |
 | `overridesInherited` | `false` | For its actions, the roles of the rule inherit nothing on the collection |
 | `allowNewFields` | `false` | Add new fields to an allow rule when they are created (main data source only). Foreign keys are never added |
@@ -45,9 +45,19 @@ A record without related records meets such a condition. Add a "is not empty" co
 
 `list` is also required for charts, aggregate queries, exports and to-many relations. Exports need `export` as well.
 
+## Uploaded files
+
+A file link (`/files/...`) leads to the address of the file itself (`/storage/uploads/...`), which NocoBase opens for every signed-in user. This plugin applies the rules of the file collection there too: a user needs "View one record" or list access to the file's record.
+
+- If several records use the same file, the user must have access to all of them.
+- Attachment fields (the `attachments` collection), files without a record and storages marked as public are not restricted.
+- It covers the local storage under `storage/uploads`, served by NocoBase itself or by the nginx and Caddy configurations that NocoBase generates. A proxy that serves the files on its own must send the address as `X-Original-URI` when it asks `auth:checkLegacyFileAccess`. Without it, every file is refused.
+- With `LEGACY_LOCAL_STORAGE_PUBLIC_ACCESS=true`, nothing is checked.
+- Each request looks up the file name in the file collections, so add an index on `filename` if they are very large.
+
 ## Inheritance and defaults
 
-**Role inheritance** on the rules page chooses which roles a role inherits from, also over several levels. A role inherits rules, built-in permissions, menus and plugin permissions. Circles and the `root` role are rejected.
+**Effective permissions** on the rules page chooses which roles a role inherits from, also over several levels. A role inherits rules, built-in permissions, menus and plugin permissions. Circles and the `root` role are rejected.
 
 For each role and collection, the first of these that exists counts:
 
@@ -80,7 +90,20 @@ Nobody except `root` can assign, remove or change a role that has more permissio
 
 Some plugin permissions amount to full control, for example the plugin manager and workflows. A user who has them can work around these checks.
 
-**Effective permissions** on the rules page shows what a role may do in the end and where it comes from.
+**Effective permissions** on the rules page shows what a role may do in the end and where it comes from. A tree shows all roles, with the roles that inherit from a role below it. Select a role there to see its permissions and to choose the roles it inherits from.
+
+## Checks
+
+The rules page checks the saved rules when it opens and after each change, and lists possible problems above the rules. Nothing is changed or blocked.
+
+- **Errors:** invalid rules, missing collections, conditions with missing fields or variables.
+- **Contradictions:** an allow rule that a deny rule of the same role always cancels, completely or for some fields. A deny rule that only covers some of the records is normal use and is not reported.
+- **No effect:** rules that another one already covers, replacing rules that change nothing, rules without roles, limits that a lower one overrides, deny rules on deleting that name fields.
+- **Relations:** relations that the role can see or edit without access to the related records.
+- **Forms:** fields or records that can be edited but not seen, required fields that cannot be set on creation.
+- **Surprises:** exports without list access or beyond the page size, field denials that hide the field on every record, foreign keys that are written without a check, roles that may assign roles but have too few permissions to assign any.
+
+Conditions are only compared literally, as for escalation. Two conditions that mean the same but are written differently are not recognised, so an empty list is no proof that the rules are right. Built-in permissions are only checked where rules depend on them.
 
 ## Reading
 

@@ -373,7 +373,7 @@ export function RuleDrawer({ rule, addedRoles, onReuse, roles, onClose, onSaved 
             <Form.Item
               name="maxPageSize"
               label={t('Max records per request')}
-              extra={t('Leave empty for no limit. A request for more records is rejected.')}
+              extra={t('Leave empty for no limit. A request for more records gets this number.')}
             >
               <InputNumber min={1} precision={0} />
             </Form.Item>

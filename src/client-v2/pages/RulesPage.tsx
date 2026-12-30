@@ -6,9 +6,9 @@ import type { ColumnsType } from 'antd/es/table';
 import React, { useState } from 'react';
 import { useT } from '../locale';
 import { EffectiveDrawer } from '../rules/EffectiveDrawer';
-import { InheritanceDrawer } from '../rules/InheritanceDrawer';
+import { PolicyIssues } from '../rules/PolicyIssues';
 import { RuleDrawer } from '../rules/RuleDrawer';
-import { ACTION_LABELS, type RoleOption, type RuleRecord } from '../rules/types';
+import { ACTION_LABELS, type PolicyIssue, type RoleOption, type RuleRecord } from '../rules/types';
 
 const PAGE_SIZE = 20;
 const NO_ROLES: RoleOption[] = [];
@@ -22,7 +22,6 @@ export default function RulesPage() {
   const [roleName, setRoleName] = useState<string>();
   const [editing, setEditing] = useState<{ rule?: RuleRecord; addedRoles?: string[] } | null>(null);
 
-  const [showInheritance, setShowInheritance] = useState(false);
   const [showEffective, setShowEffective] = useState(false);
 
   const rules = useRequest(
@@ -38,6 +37,14 @@ export default function RulesPage() {
     },
     { refreshDeps: [page, roleName] },
   );
+  const checks = useRequest(async () => {
+    const response = await api.resource('betterAclEffective').check();
+    return response.data.data as PolicyIssue[];
+  });
+  const refresh = () => {
+    rules.refresh();
+    checks.refresh();
+  };
   const roles = useRequest(async () => {
     const response = await api.resource('roles').list({ paginate: false, fields: ['name', 'title'], sort: ['title'] });
     // Rules never restrict root.
@@ -53,9 +60,14 @@ export default function RulesPage() {
     return (response.data.data as RuleRecord[]).map(({ id }) => id);
   }
 
+  const editRule = async (id: string) => {
+    const response = await api.resource('betterAclRules').get({ filterByTk: id, appends: ['roles'] });
+    setEditing({ rule: response.data.data as RuleRecord });
+  };
+
   const toggle = async (rule: RuleRecord, enabled: boolean) => {
     await api.resource('betterAclRules').update({ filterByTk: rule.id, values: { enabled } });
-    rules.refresh();
+    refresh();
   };
 
   const remove = (rule: RuleRecord) => {
@@ -74,8 +86,9 @@ export default function RulesPage() {
         await api.resource('betterAclRules').destroy({ filterByTk: rule.id });
         if (page > 1 && rules.data?.rows.length === 1) {
           setPage(page - 1);
+          checks.refresh();
         } else {
-          rules.refresh();
+          refresh();
         }
       },
     });
@@ -169,6 +182,16 @@ export default function RulesPage() {
           'Rules add to "Roles & Permissions". Roles without an allow rule on a collection keep their built-in permissions there, minus their deny rules.',
         )}
       </Typography.Paragraph>
+      <PolicyIssues
+        // Opens or closes by itself when the first result arrives.
+        key={checks.data ? 'checked' : 'waiting'}
+        issues={checks.data}
+        failed={Boolean(checks.error)}
+        loading={checks.loading}
+        roleTitle={(name) => roleTitle(roles.data?.find((role) => role.name === name) ?? { name })}
+        onCheck={checks.refresh}
+        onEdit={editRule}
+      />
       <Space style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }} wrap>
         <Select
           allowClear
@@ -186,7 +209,6 @@ export default function RulesPage() {
         />
         <Space>
           <Button onClick={() => setShowEffective(true)}>{t('Effective permissions')}</Button>
-          <Button onClick={() => setShowInheritance(true)}>{t('Role inheritance')}</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>
             {t('Add rule')}
           </Button>
@@ -206,9 +228,12 @@ export default function RulesPage() {
           onChange: setPage,
         }}
       />
-      {showEffective && <EffectiveDrawer roles={roles.data ?? NO_ROLES} onClose={() => setShowEffective(false)} />}
-      {showInheritance && (
-        <InheritanceDrawer roles={roles.data ?? NO_ROLES} onClose={() => setShowInheritance(false)} />
+      {showEffective && (
+        <EffectiveDrawer
+          roles={roles.data ?? NO_ROLES}
+          onClose={() => setShowEffective(false)}
+          onInheritanceChange={checks.refresh}
+        />
       )}
       {editing && (
         <RuleDrawer
@@ -221,7 +246,7 @@ export default function RulesPage() {
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
-            rules.refresh();
+            refresh();
           }}
         />
       )}

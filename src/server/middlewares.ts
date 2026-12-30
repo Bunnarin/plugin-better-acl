@@ -45,23 +45,22 @@ async function checkSourceRecord(context: AccessContext, resourceName: string, s
   }
 }
 
+/** Requests for more records than allowed get the allowed number. */
 function limitPageSize(params: Record<string, unknown>, access: ReadAccess) {
   const max = access.maxPageSize;
-  if (!max || String(params.paginate) === 'false') {
+  if (!max) {
     return;
   }
-  if (params.pageSize === undefined) {
-    // 20 is the smallest default page size of the list actions.
-    params.pageSize = Math.min(max, 20);
+  if (String(params.paginate) === 'false') {
+    // The answer then has a total count, which tells the client that there are more records.
+    delete params.paginate;
+    params.page = 1;
+    params.pageSize = max;
     return;
   }
-  const pageSize = Number(params.pageSize);
-  if (!Number.isInteger(pageSize) || pageSize <= 0) {
-    throw new AccessError(400, 'INVALID_PAGE_SIZE', 'Page size must be a positive integer');
-  }
-  if (pageSize > max) {
-    throw new AccessError(400, 'PAGE_SIZE_EXCEEDED', 'At most {{max}} records can be listed at once', { max });
-  }
+  // 20 is the smallest default page size of the list actions.
+  const pageSize = Math.floor(Number(params.pageSize ?? 20));
+  params.pageSize = pageSize >= 1 && pageSize < max ? pageSize : max;
 }
 
 /** Runs before the core ACL step, which then adds the record scope of the requested collection. */
@@ -167,7 +166,6 @@ export function createReadGuard(resolver: AccessResolver) {
       }
       if (actionName === 'list') {
         limitPageSize(params, access);
-        ctx.state.betterAclMaxRecords = String(params.paginate) === 'false' ? access.maxPageSize : null;
       }
     } catch (error) {
       throwHttp(ctx, error);
@@ -184,22 +182,6 @@ export function createReadGuard(resolver: AccessResolver) {
       );
     }
   };
-}
-
-/** Runs after the core ACL step, so the count covers exactly the records that would be returned. */
-export async function limitUnpagedList(ctx: Context, next: Next) {
-  const max = ctx.state.betterAclMaxRecords as number | null | undefined;
-  if (max && ctx.action.actionName === 'list') {
-    const { filter } = ctx.action.params;
-    const total = await ctx.getCurrentRepository().count({ filter, context: ctx });
-    if (total > max) {
-      throwHttp(
-        ctx,
-        new AccessError(400, 'PAGE_SIZE_EXCEEDED', 'At most {{max}} records can be listed at once', { max }),
-      );
-    }
-  }
-  await next();
 }
 
 /** Chart plugins query other collections through their own resource, which the read guard does not see. */

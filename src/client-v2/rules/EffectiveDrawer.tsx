@@ -1,23 +1,54 @@
 import { useFlowEngine } from '@nocobase/flow-engine';
 import { useRequest } from 'ahooks';
-import { Descriptions, Drawer, Input, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
-import React, { useState } from 'react';
+import {
+  Descriptions,
+  Drawer,
+  Empty,
+  Flex,
+  Input,
+  message as antdMessage,
+  Select,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
+import React, { useCallback, useState } from 'react';
 import { useT } from '../locale';
-import { ACTION_LABELS, type EffectiveAction, type EffectivePermissions, type RoleOption } from './types';
+import { descendantsOf } from './inheritance';
+import { RoleTree } from './RoleTree';
+import {
+  ACTION_LABELS,
+  type EffectiveAction,
+  type EffectivePermissions,
+  type RoleInheritance,
+  type RoleOption,
+} from './types';
 
 interface EffectiveDrawerProps {
   roles: RoleOption[];
   onClose: () => void;
+  onInheritanceChange: () => void;
 }
 
-/** Shows what a role may do in the end, with inheritance, defaults and deny rules applied. */
-export function EffectiveDrawer({ roles, onClose }: EffectiveDrawerProps) {
+const NO_ROWS: RoleInheritance[] = [];
+
+/** Shows what a role may do in the end, and edits from which roles it inherits. */
+export function EffectiveDrawer({ roles, onClose, onInheritanceChange }: EffectiveDrawerProps) {
   const t = useT();
   const engine = useFlowEngine();
   const { api, dataSourceManager } = engine.context;
   const [roleName, setRoleName] = useState<string>();
   const [search, setSearch] = useState('');
-  const { data, loading } = useRequest(
+  const [messageApi, messageHolder] = antdMessage.useMessage();
+  const [saving, setSaving] = useState(false);
+  const inheritanceResource = api.resource('betterAclInheritance');
+  const inheritance = useRequest(async () => {
+    const response = await inheritanceResource.list({ paginate: false });
+    return response.data.data as RoleInheritance[];
+  });
+  const parentRows = inheritance.data ?? NO_ROWS;
+  const { data, loading, refresh } = useRequest(
     async () => {
       const response = await api.resource('betterAclEffective').get({ filterByTk: roleName });
       return response.data.data as EffectivePermissions;
@@ -25,9 +56,32 @@ export function EffectiveDrawer({ roles, onClose }: EffectiveDrawerProps) {
     { ready: Boolean(roleName), refreshDeps: [roleName] },
   );
   const result = data?.role === roleName ? data : undefined;
-  const title = (name: string) => {
-    const role = roles.find((item) => item.name === name);
-    return role?.title ? engine.translate(role.title) : name;
+  const title = useCallback(
+    (name: string) => {
+      const role = roles.find((item) => item.name === name);
+      return role?.title ? engine.translate(role.title) : name;
+    },
+    [engine, roles],
+  );
+  // The role itself and its heirs cannot be chosen, because that would close a circle.
+  const circular = descendantsOf(roleName ?? '', parentRows);
+  const heirs = [...circular].filter((name) => name !== roleName);
+
+  const saveParents = async (parents: string[]) => {
+    setSaving(true);
+    try {
+      await (parentRows.some((row) => row.roleName === roleName)
+        ? inheritanceResource.update({ filterByTk: roleName, values: { parents } })
+        : inheritanceResource.create({ values: { roleName, parents } }));
+      onInheritanceChange();
+    } catch {
+      // The API client already shows the reason.
+      messageApi.error(t('The inheritance was not saved'));
+    }
+    // `finally` alone would let the error of a failed request go unhandled.
+    await inheritance.refreshAsync().catch(() => undefined);
+    setSaving(false);
+    refresh();
   };
   const collectionTitle = (dataSourceKey: string, name: string) =>
     dataSourceManager.getCollection(dataSourceKey, name)?.title ?? name;
@@ -57,40 +111,58 @@ export function EffectiveDrawer({ roles, onClose }: EffectiveDrawerProps) {
     `${name} ${collectionTitle(dataSourceKey, name)}`.toLowerCase().includes(search.toLowerCase()),
   );
 
-  return (
-    <Drawer open title={t('Effective permissions')} width="min(960px, 100vw)" onClose={onClose}>
-      <Space wrap style={{ marginBottom: 16 }}>
-        <Select
-          showSearch
-          optionFilterProp="label"
-          aria-label={t('Role')}
-          placeholder={t('Role')}
-          style={{ minWidth: 240 }}
-          value={roleName}
-          options={roles.map(({ name }) => ({ value: name, label: title(name) }))}
-          onChange={setRoleName}
-        />
-        <Input.Search
-          allowClear
-          aria-label={t('Search collections')}
-          placeholder={t('Search collections')}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </Space>
-      {result && (
-        <Descriptions
-          column={1}
-          size="small"
-          items={[
-            {
-              key: 'inherited',
-              label: t('Inherits from'),
-              children: result.inherited.map(title).join(', ') || t('None'),
-            },
-            { key: 'snippets', label: t('Plugin permissions'), children: result.snippets.join(', ') || t('None') },
-          ]}
-        />
-      )}
+  const empty = (
+    <Empty
+      image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description={t('Select a role to see its permissions and to change from which roles it inherits.')}
+    />
+  );
+  const renderRole = () => (
+    <>
+      <Typography.Title level={5}>{title(roleName)}</Typography.Title>
+      <Descriptions
+        column={1}
+        size="small"
+        style={{ marginBottom: 16 }}
+        items={[
+          {
+            key: 'parents',
+            label: t('Inherits from'),
+            children: (
+              <Select
+                mode="multiple"
+                aria-label={t('Inherits from')}
+                placeholder={t('None')}
+                style={{ width: '100%' }}
+                optionFilterProp="label"
+                loading={saving}
+                // One change at a time, so that circles are checked against what is saved.
+                disabled={!inheritance.data || saving}
+                value={parentRows.find((row) => row.roleName === roleName)?.parents ?? []}
+                options={roles
+                  .filter(({ name }) => name !== roleName)
+                  .map(({ name }) => ({ value: name, label: title(name), disabled: circular.has(name) }))}
+                onChange={saveParents}
+              />
+            ),
+          },
+          ...(heirs.length ? [{ key: 'heirs', label: t('Inherited by'), children: heirs.map(title).join(', ') }] : []),
+          { key: 'snippets', label: t('Plugin permissions'), children: result?.snippets.join(', ') || t('None') },
+        ]}
+      />
+      <Typography.Paragraph type="secondary">
+        {t(
+          'A role also gets the rules, built-in permissions, menus and plugin permissions of the roles it inherits from. Changes are saved immediately.',
+        )}
+      </Typography.Paragraph>
+      <Input.Search
+        allowClear
+        aria-label={t('Search collections')}
+        placeholder={t('Search collections')}
+        style={{ marginBottom: 16 }}
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
       <Table
         size="small"
         loading={loading}
@@ -122,6 +194,21 @@ export function EffectiveDrawer({ roles, onClose }: EffectiveDrawerProps) {
       <Typography.Text type="secondary">
         {t('Green: all records. Yellow: some records. Red: denied. Point at an action to see where it comes from.')}
       </Typography.Text>
+    </>
+  );
+
+  return (
+    <Drawer open title={t('Effective permissions')} width="min(960px, 100vw)" onClose={onClose}>
+      {messageHolder}
+      <Flex wrap gap="large">
+        <div style={{ flex: '1 1 220px' }}>
+          <Typography.Paragraph type="secondary">
+            {t('Inherited roles are at the top, with the roles that inherit from them below.')}
+          </Typography.Paragraph>
+          <RoleTree roles={roles} rows={parentRows} title={title} selected={roleName} onSelect={setRoleName} />
+        </div>
+        <div style={{ flex: '3 1 480px', minWidth: 0 }}>{roleName ? renderRole() : empty}</div>
+      </Flex>
     </Drawer>
   );
 }

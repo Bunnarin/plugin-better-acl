@@ -23,6 +23,11 @@ export interface Rule {
   maxPageSize: number | null;
   isDefault: boolean;
   overridesInherited: boolean;
+  allowNewFields: boolean;
+  /** Names of the roles that the rule is assigned to. */
+  roles: string[];
+  /** Why the rule cannot be used, or null. It blocks its collection then. */
+  invalid: string | null;
 }
 
 const FIELD_ACTIONS = ['get', 'list', 'create', 'update', 'export'];
@@ -75,7 +80,7 @@ export function validateRule(row: Record<string, unknown>): string | null {
   return null;
 }
 
-function toRule(data: Record<string, unknown>, invalid: boolean): Rule {
+function toRule(data: Record<string, unknown>, invalid: string | null): Rule {
   const base = {
     id: String(data.id),
     title: String(data.title ?? ''),
@@ -84,6 +89,9 @@ function toRule(data: Record<string, unknown>, invalid: boolean): Rule {
     collectionName: String(data.collectionName),
     isDefault: Boolean(data.isDefault),
     overridesInherited: Boolean(data.overridesInherited),
+    allowNewFields: Boolean(data.allowNewFields),
+    roles: ((data.roles || []) as { name: string }[]).map(({ name }) => name),
+    invalid,
   };
   if (invalid) {
     // A rule that cannot be understood must not open access, so it blocks its collection until it is fixed.
@@ -142,9 +150,9 @@ export class RuleStore {
         if (reason) {
           this.onError(`better-acl: rule ${data.id} blocks ${data.collectionName} because it is invalid: ${reason}`);
         }
-        const rule = toRule(data, Boolean(reason));
+        const rule = toRule(data, reason);
         rules.set(rule.id, rule);
-        for (const { name } of (data.roles || []) as { name: string }[]) {
+        for (const name of rule.roles) {
           const key = this.key(rule.dataSourceKey, name, rule.collectionName);
           byTarget.set(key, [...(byTarget.get(key) || []), rule]);
         }
@@ -180,6 +188,10 @@ export class RuleStore {
   /** The roles and every role that they inherit from. */
   expand(roles: string[]) {
     return expandRoles(this.parents, roles);
+  }
+
+  all() {
+    return [...this.rules.values()];
   }
 
   get(ruleId: string) {

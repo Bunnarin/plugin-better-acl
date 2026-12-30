@@ -23,16 +23,22 @@ const rule: RuleRecord = {
   roles: [{ name: 'teacher', title: 'Teacher' }],
 };
 
-const rules = { list: vi.fn(), create: vi.fn(), update: vi.fn(), destroy: vi.fn() };
+const rules = { list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), destroy: vi.fn() };
 const roles = { list: vi.fn() };
 const inheritance = { list: vi.fn(), create: vi.fn(), update: vi.fn() };
-const effective = { get: vi.fn() };
+const effective = { get: vi.fn(), check: vi.fn() };
 const resources = { betterAclEffective: effective, roles, betterAclRules: rules, betterAclInheritance: inheritance };
 
 function renderPage() {
   const engine = new FlowEngine();
   engine.context.defineProperty('api', {
     value: { resource: (name: keyof typeof resources) => resources[name] },
+  });
+  engine.context.defineProperty('i18n', {
+    value: {
+      t: (key: string, values: Record<string, unknown> = {}) =>
+        key.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match)),
+    },
   });
   // Without an interface, the condition builder has no operators for a field.
   const interfaces = {
@@ -91,6 +97,8 @@ describe('RulesPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rules.list.mockResolvedValue({ data: { data: [rule], meta: { count: 1 } } });
+    effective.check.mockResolvedValue({ data: { data: [] } });
+    inheritance.list.mockResolvedValue({ data: { data: [] } });
     roles.list.mockResolvedValue({
       data: {
         data: [
@@ -320,42 +328,114 @@ describe('RulesPage', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Effective permissions' }));
     const drawer = within(await screen.findByRole('dialog'));
-    fireEvent.mouseDown(drawer.getByRole('combobox', { name: 'Role' }));
-    fireEvent.click(await screen.findByText('Teacher', { selector: '.ant-select-item-option-content' }));
+    expect(drawer.queryByRole('combobox')).toBeNull();
+    fireEvent.click(await drawer.findByText('Teacher', { selector: '.ant-tree-title' }));
     expect(await drawer.findByText('pm.x')).toBeTruthy();
     expect(effective.get).toHaveBeenCalledWith({ filterByTk: 'teacher' });
     fireEvent.mouseEnter(drawer.getByText('View one record'));
     expect((await screen.findByRole('tooltip')).textContent).toContain('junior: Juniors read');
   }, 30000);
 
-  it('edits from which roles a role inherits, without offering a circle', async () => {
+  it('shows the inheritance as a tree and edits it, without offering a circle', async () => {
+    const saved = [
+      { roleName: 'senior', parents: ['junior'] },
+      { roleName: 'junior', parents: ['base'] },
+    ];
     roles.list.mockResolvedValue({
-      data: { data: ['root', 'junior', 'senior', 'head'].map((name) => ({ name, title: name })) },
+      data: { data: ['root', 'base', 'junior', 'senior', 'head'].map((name) => ({ name, title: name })) },
     });
-    inheritance.list.mockResolvedValue({ data: { data: [{ roleName: 'senior', parents: ['junior'] }] } });
+    inheritance.list.mockImplementation(async () => ({ data: { data: saved.map((row) => ({ ...row })) } }));
+    inheritance.create.mockImplementation(async ({ values }) => saved.push(values));
+    effective.get.mockImplementation(async ({ filterByTk }) => ({
+      data: { data: { role: filterByTk, inherited: [], snippets: [], collections: [] } },
+    }));
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Role inheritance' }));
-    const select = (role: string) => screen.findByRole('combobox', { name: `Inherits from: ${role}` });
+    expect(screen.queryByRole('button', { name: 'Role inheritance' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Effective permissions' }));
+    const drawer = within(await screen.findByRole('dialog'));
+    const nodes = () =>
+      [...document.querySelectorAll('.ant-tree-list-holder .ant-tree-treenode')].map((node) => [
+        node.textContent,
+        node.querySelectorAll('.ant-tree-indent-unit').length,
+      ]);
+    await waitFor(() =>
+      expect(nodes()).toEqual([
+        ['base', 0],
+        ['junior', 1],
+        ['senior', 2],
+        ['head', 0],
+      ]),
+    );
+    fireEvent.click(drawer.getByText('base', { selector: '.ant-tree-title' }));
+    expect(await drawer.findByText('junior, senior')).toBeTruthy();
+    expect(nodes()).toHaveLength(4);
+    expect(document.querySelector('.ant-tree-node-selected')?.textContent).toBe('base');
+
     const option = (role: string) =>
       [...document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')]
         .filter((item) => item.textContent === role)
         .pop();
-    await waitFor(async () => expect(await select('junior')).toHaveProperty('disabled', false));
-
-    fireEvent.mouseDown(await select('junior'));
+    fireEvent.mouseDown(drawer.getByRole('combobox', { name: 'Inherits from' }));
     await waitFor(() => expect(option('head')).toBeTruthy());
     expect(option('root')).toBeUndefined();
     expect(option('senior').className).toContain('ant-select-item-option-disabled');
+    expect(effective.check).toHaveBeenCalledTimes(1);
     fireEvent.click(option('head'));
     await waitFor(() =>
-      expect(inheritance.create).toHaveBeenCalledWith({ values: { roleName: 'junior', parents: ['head'] } }),
+      expect(inheritance.create).toHaveBeenCalledWith({ values: { roleName: 'base', parents: ['head'] } }),
     );
-    await waitFor(async () => expect(await select('senior')).toHaveProperty('disabled', false));
+    await waitFor(() =>
+      expect(nodes()).toEqual([
+        ['head', 0],
+        ['base', 1],
+        ['junior', 2],
+        ['senior', 3],
+      ]),
+    );
+    expect(effective.check).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByLabelText('close', { selector: '.ant-select-selection-item-remove *' }));
     await waitFor(() =>
-      expect(inheritance.update).toHaveBeenCalledWith({ filterByTk: 'senior', values: { parents: [] } }),
+      expect(inheritance.update).toHaveBeenCalledWith({ filterByTk: 'base', values: { parents: [] } }),
     );
+  }, 30000);
+
+  it('warns about possible problems and opens the rule', async () => {
+    const issue = {
+      type: 'shadowedFields',
+      severity: 'warning',
+      dataSourceKey: 'main',
+      collectionName: 'students',
+      rules: [
+        { id: '1', title: 'Teachers edit' },
+        { id: '9', title: 'R&D' },
+      ],
+      roles: ['teacher'],
+      actions: ['get'],
+      fields: ['code'],
+      detail: '',
+    };
+    effective.check.mockResolvedValue({ data: { data: [issue] } });
+    rules.get.mockResolvedValue({ data: { data: rule } });
+    renderPage();
+    expect(await screen.findByText('Warning: 1')).toBeTruthy();
+    expect(
+      await screen.findByText('The rule allows fields that "R&D" always denies (View one record): Code.'),
+    ).toBeTruthy();
+    const panel = within(document.querySelector<HTMLElement>('.ant-collapse'));
+    await panel.findByText('Roles: Teacher');
+    fireEvent.click(panel.getByRole('button', { name: 'Edit: Teachers edit' }));
+    expect(await screen.findByText('Edit rule')).toBeTruthy();
+    expect(rules.get).toHaveBeenCalledWith({ filterByTk: '1', appends: ['roles'] });
+  }, 30000);
+
+  it('checks again after a change, and says when the check failed', async () => {
+    renderPage();
+    const toggle = await screen.findByRole('switch', { name: 'Enabled: Teachers edit' });
+    expect(document.querySelector('.ant-collapse')).toBeNull();
+    effective.check.mockRejectedValue(new Error('no'));
+    fireEvent.click(toggle);
+    expect(await screen.findByText('The rules could not be checked')).toBeTruthy();
   }, 30000);
 
   it('keeps a condition that the visual editor cannot show', async () => {

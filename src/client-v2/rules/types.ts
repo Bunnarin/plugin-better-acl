@@ -46,6 +46,20 @@ export interface EffectivePermissions {
   collections: { dataSourceKey: string; name: string; actions: EffectiveAction[] }[];
 }
 
+/** A possible mistake that the server found in the saved rules. */
+export interface PolicyIssue {
+  type: string;
+  severity: 'error' | 'warning' | 'info';
+  dataSourceKey: string;
+  collectionName: string;
+  /** The first one is the rule to look at. */
+  rules: { id: string; title: string }[];
+  roles: string[];
+  actions: RuleAction[];
+  fields: string[];
+  detail: string;
+}
+
 export interface RuleRecord {
   id: string | number;
   title: string;

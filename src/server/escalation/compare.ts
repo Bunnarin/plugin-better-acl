@@ -2,6 +2,7 @@ import type { Collection } from '@nocobase/database';
 import { isEqual } from 'lodash';
 import { type AccessResolver, allFields, type Grant, grantsField, pageSizeLimit, type Permission } from '../access';
 import { RULE_ACTIONS, type RuleAction } from '../constants';
+import { storesLinks } from '../foreign-keys';
 import type { Filter, Rule } from '../rule-store';
 import type { PolicySnapshot } from './snapshot';
 
@@ -34,14 +35,14 @@ export function conditionCovers(
 }
 
 // Rules are compared by what they say, because the change may be to a rule that both roles have.
-const conditionOf = ({ rule, condition }: Grant) => (rule ? rule.condition : condition);
+export const conditionOf = ({ rule, condition }: Grant) => (rule ? rule.condition : condition);
 
-const canTouch = (grant: Grant, collection: Collection, action: RuleAction, field: string) =>
+export const canTouch = (grant: Grant, collection: Collection, action: RuleAction, field: string) =>
   ['get', 'list', 'export'].includes(action)
     ? !grant.fields || grant.fields.has(field)
     : grantsField(grant, collection, field);
 
-function denyCovers(wide: Rule, narrow: Rule, sameRole: boolean) {
+export function denyCovers(wide: Rule, narrow: Rule, sameRole: boolean) {
   const { fields } = narrow;
   return (
     (!wide.fields || Boolean(fields && [...fields].every((field) => wide.fields?.has(field)))) &&
@@ -191,7 +192,12 @@ export function missingPermission(
         return `${prefix}${scope === 'all' ? action : `${action}:${scope}`}`;
       }
     }
-    for (const { name } of target.dataSource.collectionManager.getCollections().map(({ options }) => options)) {
+    // The collection manager leaves out link collections that were created automatically.
+    const names = new Set([
+      ...target.dataSource.collectionManager.getCollections().map(({ options }) => options.name as string),
+      ...(target.db?.collections.keys() ?? []),
+    ]);
+    for (const name of names) {
       const collection = target.db?.getCollection(name);
       let missing = missingAction(actor, actorRoles, target, role, name);
       if (collection) {
@@ -205,7 +211,8 @@ export function missingPermission(
           );
         }
         // Without rules, linking records is free.
-        for (const action of actor.isManaged(actorRoles, name) ? (['create', 'destroy'] as const) : []) {
+        const comparesLinks = actor.isManaged(actorRoles, name) && storesLinks(collection);
+        for (const action of comparesLinks ? (['create', 'destroy'] as const) : []) {
           missing ??= missingGrant(
             collection,
             action,
