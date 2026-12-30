@@ -22,6 +22,10 @@ export default defineCollection({
     // Null means no limit.
     { type: 'integer', name: 'maxPageSize' },
     { type: 'boolean', name: 'allowNewFields', defaultValue: false },
+    // Applies to every role without its own or inherited permissions on the collection.
+    { type: 'boolean', name: 'isDefault', defaultValue: false },
+    // For the actions of the rule, its roles inherit nothing on the collection.
+    { type: 'boolean', name: 'overridesInherited', defaultValue: false },
     {
       type: 'belongsToMany',
       name: 'roles',

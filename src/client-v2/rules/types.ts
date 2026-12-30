@@ -21,6 +21,31 @@ export interface RoleOption {
   title?: string;
 }
 
+/** The roles that a role inherits from. */
+export interface RoleInheritance {
+  roleName: string;
+  parents: string[];
+}
+
+export interface EffectiveAction {
+  action: RuleAction;
+  allowed: boolean;
+  /** Null means every field. */
+  fields: string[] | null;
+  conditional: boolean;
+  /** `rule` is the title of a rule, or null for a built-in permission. */
+  sources: { role: string; rule: string | null; isDefault: boolean }[];
+  /** Titles of deny rules. */
+  denies: string[];
+}
+
+export interface EffectivePermissions {
+  role: string;
+  inherited: string[];
+  snippets: string[];
+  collections: { dataSourceKey: string; name: string; actions: EffectiveAction[] }[];
+}
+
 export interface RuleRecord {
   id: string | number;
   title: string;
@@ -34,5 +59,9 @@ export interface RuleRecord {
   fields?: string[] | null;
   maxPageSize?: number | null;
   allowNewFields?: boolean;
+  /** Applies to every role without its own or inherited permissions on the collection. */
+  isDefault?: boolean;
+  /** For its actions, the roles of the rule do not inherit anything on the collection. */
+  overridesInherited?: boolean;
   roles?: RoleOption[];
 }

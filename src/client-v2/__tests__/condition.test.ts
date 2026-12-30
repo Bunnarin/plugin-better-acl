@@ -46,6 +46,17 @@ describe('rule conditions', () => {
     expect(groupToFilter(group)).toEqual(filter);
   });
 
+  it('keeps "every"', () => {
+    const filter = {
+      $and: [
+        { roles: { higherThanAdmin: { $isFalsy: true, $every: true } } },
+        { '{{$user.roles.name}}': { $ne: 'x', $every: true } },
+        { roles: { name: { $eq: 'a' } } },
+      ],
+    };
+    expect(groupToFilter(filterToGroup(filter, any))).toEqual(filter);
+  });
+
   it('uses no filter for no conditions', () => {
     expect(groupToFilter(filterToGroup(null, any))).toBeNull();
     expect(groupToFilter(filterToGroup({}, any))).toBeNull();
@@ -56,6 +67,10 @@ describe('rule conditions', () => {
     [{ code: ['a', 'b'] }],
     [{ class: { $or: [{ name: 'A' }] } }],
     [{ $and: [] }],
+    [{ $every: true }],
+    [{ roles: { name: { $every: true } } }],
+    [{ roles: { name: { $eq: 'a', $every: 1 } } }],
+    [{ roles: { name: 'a', $every: true } }],
     [{ '{{$user.faculty}}': { id: 1 } }],
     [{ '{{$date.now}}': 'x' }],
     [{ class: { '{{$user.id}}': 1 } }],

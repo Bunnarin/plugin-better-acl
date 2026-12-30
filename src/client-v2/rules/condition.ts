@@ -5,6 +5,8 @@ export interface ConditionItem {
   path: string;
   operator: string;
   value: unknown;
+  /** All related records must match, instead of any of them. */
+  every?: boolean;
 }
 
 export interface ConditionGroup {
@@ -39,7 +41,12 @@ function parseItems(filter: unknown, path: string[] = []): ConditionGroup['items
     return path.length && !Array.isArray(filter) ? [{ path: path.join('.'), operator: '$eq', value: filter }] : null;
   }
   const items: ConditionGroup['items'] = [];
-  for (const [key, value] of Object.entries(filter)) {
+  const { $every: every = false, ...tests } = filter;
+  // Next to `$every` there are only operators.
+  if (typeof every !== 'boolean' || (every && Object.keys(tests).some((key) => !key.startsWith('$')))) {
+    return null;
+  }
+  for (const [key, value] of Object.entries(tests)) {
     if (key === '$and' || key === '$or') {
       const group = path.length ? null : parseGroup(key, value);
       if (!group) {
@@ -50,7 +57,7 @@ function parseItems(filter: unknown, path: string[] = []): ConditionGroup['items
       if (!path.length) {
         return null;
       }
-      items.push({ path: path.join('.'), operator: key, value });
+      items.push({ path: path.join('.'), operator: key, value, ...(every && { every }) });
     } else if (key.includes('{{')) {
       const variable = path.length ? undefined : variableToPath(key);
       const conditions = variable ? parseItems(value, [variable]) : null;
@@ -141,16 +148,15 @@ export function groupToFilter(group: ConditionGroup): ConditionFilter | null {
         throw new Error('Incomplete condition');
       }
       const variable = pathToVariable(item.path);
+      const tests = { [item.operator]: item.value, ...(item.every && { $every: true }) };
       if (variable) {
-        return { [variable]: { [item.operator]: item.value } };
+        return { [variable]: tests };
       }
       const [root, ...fields] = item.path.split('.');
       if (root !== 'record' || !fields.length) {
         throw new Error('Incomplete condition');
       }
-      return fields.reduceRight<unknown>((leaf, key) => ({ [key]: leaf }), {
-        [item.operator]: item.value,
-      }) as ConditionFilter;
+      return fields.reduceRight<unknown>((leaf, key) => ({ [key]: leaf }), tests) as ConditionFilter;
     }),
   };
 }

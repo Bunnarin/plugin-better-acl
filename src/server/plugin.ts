@@ -1,12 +1,16 @@
 import type { Model, Transaction } from '@nocobase/database';
 import { Plugin } from '@nocobase/server';
 import { AccessResolver } from './access';
-import { NAMESPACE, RULE_COLLECTION, RULE_ROLE_COLLECTION } from './constants';
+import { INHERITANCE_COLLECTION, NAMESPACE, RULE_COLLECTION, RULE_ROLE_COLLECTION } from './constants';
 import { DENIED_BY_OPERATOR, denyConditions, registerDenyOperator } from './deny-conditions';
 import type { AccessError } from './errors';
 import { isForeignKeyField } from './foreign-keys';
+import { type RoleParents, validateParents } from './inheritance';
+import { effectivePermissions } from './escalation/effective';
+import { createEscalationGuard, watchRoles } from './escalation/guard';
+import { PolicySnapshot } from './escalation/snapshot';
 import { createChartGuard, createReadGuard, createRolesCheck, limitUnpagedList } from './middlewares';
-import { createDenyContext } from './request';
+import { createDenyContext, createRoleInheritance } from './request';
 import { RuleStore, validateRule } from './rule-store';
 import { createWriteGuard } from './write/write-guard';
 
@@ -50,7 +54,13 @@ export class PluginBetterAclServer extends Plugin {
     this.app.acl.registerSnippet({
       name: 'pm.better-acl.rules',
       // The settings page also needs the role names.
-      actions: [`${RULE_COLLECTION}:*`, `${RULE_COLLECTION}.roles:*`, 'roles:list'],
+      actions: [
+        `${RULE_COLLECTION}:*`,
+        `${RULE_COLLECTION}.roles:*`,
+        `${INHERITANCE_COLLECTION}:*`,
+        'betterAclEffective:get',
+        'roles:list',
+      ],
     });
 
     const getResolver = (dataSourceKey: string) => this.resolvers.get(dataSourceKey);
@@ -65,6 +75,11 @@ export class PluginBetterAclServer extends Plugin {
         registerDenyOperator(resolver.db);
       }
       const { acl } = dataSource;
+      dataSource.resourceManager.use(createRoleInheritance(this.store), {
+        tag: 'better-acl-inheritance',
+        after: 'setCurrentRole',
+        before: 'acl',
+      });
       // The built-in association check marks requests as allowed, so writes are checked before it.
       const first = ['prep', 'allow-manager'];
       acl.use(createDenyContext(this.store, getResolver), { tag: 'better-acl-context', before: first });
@@ -75,6 +90,25 @@ export class PluginBetterAclServer extends Plugin {
       });
       acl.use(createReadGuard(resolver), { tag: 'better-acl-read', after: 'allow-manager', before: 'core' });
       acl.use(limitUnpagedList, { tag: 'better-acl-limit', after: 'core' });
+    });
+
+    const load = (transaction?: Transaction) => this.loadPolicy(transaction);
+    const restore = async () => (await this.loadPolicy()).restore(this.dataSources);
+    this.app.resourceManager.use(createEscalationGuard(load, restore), { tag: 'better-acl-escalation', after: 'acl' });
+    watchRoles(this.db);
+    this.app.resourceManager.define({
+      name: 'betterAclEffective',
+      actions: {
+        get: async (ctx, next) => {
+          const role = String(ctx.action.params.filterByTk);
+          const snapshot = await this.loadPolicy();
+          if (!snapshot.roles.has(role)) {
+            ctx.throw(404);
+          }
+          ctx.body = effectivePermissions(snapshot, role);
+          await next();
+        },
+      },
     });
 
     this.app.resourceManager.use(createChartGuard(getResolver), { tag: 'better-acl-charts', after: 'acl' });
@@ -91,9 +125,13 @@ export class PluginBetterAclServer extends Plugin {
         throw new Error(String(this.t('Invalid rule: {{reason}}', { ns: NAMESPACE, reason })));
       }
     });
+    this.db.on(`${INHERITANCE_COLLECTION}.beforeSave`, (model: Model, options: HookOptions) =>
+      this.checkInheritance(model, options?.transaction),
+    );
     const reload = (_model: unknown, options: HookOptions) => this.reloadRules(options?.transaction);
     for (const event of ['afterSave', 'afterDestroy']) {
       this.db.on(`${RULE_COLLECTION}.${event}`, reload);
+      this.db.on(`${INHERITANCE_COLLECTION}.${event}`, reload);
     }
     for (const event of ['afterSave', 'afterDestroy', 'afterBulkCreate', 'afterBulkDestroy']) {
       this.db.on(`${RULE_ROLE_COLLECTION}.${event}`, reload);
@@ -103,6 +141,7 @@ export class PluginBetterAclServer extends Plugin {
       await this.db
         .getModel(RULE_ROLE_COLLECTION)
         .destroy({ where: { roleName: role.get('name') as string }, transaction, hooks: false });
+      await this.removeFromInheritance(role.get('name') as string, transaction);
       await this.reloadRules(transaction);
     });
 
@@ -129,6 +168,44 @@ export class PluginBetterAclServer extends Plugin {
     );
 
     this.app.on('afterStart', () => this.store.reload());
+  }
+
+  private get dataSources() {
+    return [...this.resolvers.values()].map((resolver) => resolver.dataSource);
+  }
+
+  private loadPolicy(transaction?: Transaction) {
+    return PolicySnapshot.load(this.db, this.dataSources, () => this.app.environment.getVariables(), transaction);
+  }
+
+  private async checkInheritance(model: Model, transaction?: Transaction) {
+    const roleName = model.get('roleName') as string;
+    const parents = model.get('parents') as string[];
+    const others: RoleParents = new Map();
+    for (const row of await this.db.getRepository(INHERITANCE_COLLECTION).find({ transaction })) {
+      others.set(row.get('roleName') as string, row.get('parents') as string[]);
+    }
+    let reason = validateParents(others, roleName, parents);
+    if (!reason) {
+      const names = [...new Set([roleName, ...parents])];
+      const roles: Model[] = await this.db.getRepository('roles').find({ filter: { name: names }, transaction });
+      const missing = names.find((name) => !roles.some((role) => role.get('name') === name));
+      reason = missing ? `role ${missing} does not exist` : null;
+    }
+    if (reason) {
+      throw new Error(String(this.t('Invalid inheritance: {{reason}}', { ns: NAMESPACE, reason })));
+    }
+  }
+
+  private async removeFromInheritance(roleName: string, transaction?: Transaction) {
+    for (const row of (await this.db.getRepository(INHERITANCE_COLLECTION).find({ transaction })) as Model[]) {
+      const parents = row.get('parents') as string[];
+      if (row.get('roleName') === roleName) {
+        await row.destroy({ transaction });
+      } else if (parents.includes(roleName)) {
+        await row.update({ parents: parents.filter((name) => name !== roleName) }, { transaction });
+      }
+    }
   }
 
   private async updateRuleFields(

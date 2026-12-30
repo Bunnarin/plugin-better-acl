@@ -25,11 +25,22 @@ const rule: RuleRecord = {
 
 const rules = { list: vi.fn(), create: vi.fn(), update: vi.fn(), destroy: vi.fn() };
 const roles = { list: vi.fn() };
+const inheritance = { list: vi.fn(), create: vi.fn(), update: vi.fn() };
+const effective = { get: vi.fn() };
+const resources = { betterAclEffective: effective, roles, betterAclRules: rules, betterAclInheritance: inheritance };
 
 function renderPage() {
   const engine = new FlowEngine();
   engine.context.defineProperty('api', {
-    value: { resource: (name: string) => (name === 'roles' ? roles : rules) },
+    value: { resource: (name: keyof typeof resources) => resources[name] },
+  });
+  // Without an interface, the condition builder has no operators for a field.
+  const interfaces = {
+    input: { filterable: { operators: [{ value: '$eq', label: 'is' }] } },
+    o2m: { filterable: { nested: true } },
+  };
+  engine.context.dataSourceManager.setCollectionFieldInterfaceManager({
+    getFieldInterface: (name: keyof typeof interfaces) => interfaces[name],
   });
   engine.context.dataSourceManager.getDataSource('main').addCollection({
     name: 'students',
@@ -37,7 +48,12 @@ function renderPage() {
     fields: [
       { name: 'code', type: 'string', interface: 'input', uiSchema: { title: 'Code' } },
       { name: 'classId', type: 'bigInt', isForeignKey: true },
+      { name: 'notes', type: 'hasMany', interface: 'o2m', target: 'notes', uiSchema: { title: 'Notes' } },
     ],
+  });
+  engine.context.dataSourceManager.getDataSource('main').addCollection({
+    name: 'notes',
+    fields: [{ name: 'body', type: 'string', interface: 'input', uiSchema: { title: 'Body' } }],
   });
   engine.context.dataSourceManager.getDataSource('main').addCollection({
     name: 'users',
@@ -77,7 +93,7 @@ describe('RulesPage', () => {
         ],
       },
     });
-    for (const action of [rules.create, rules.update, rules.destroy]) {
+    for (const action of [rules.create, rules.update, rules.destroy, inheritance.create, inheritance.update]) {
       action.mockResolvedValue({});
     }
   });
@@ -116,6 +132,7 @@ describe('RulesPage', () => {
     await screen.findByText('Teacher', { selector: '.ant-select-item-option-content' });
     expect(screen.queryByText('Root', { selector: '.ant-select-item-option-content' })).toBeNull();
     fireEvent.click(screen.getByText('Teacher', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByLabelText('Replace inherited permissions for these actions'));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(rules.create).toHaveBeenCalledWith({
@@ -128,9 +145,11 @@ describe('RulesPage', () => {
           effect: 'allow',
           actions: ['get', 'list'],
           condition: null,
-          fields: ['code'],
+          fields: ['code', 'notes'],
           maxPageSize: null,
           allowNewFields: false,
+          isDefault: false,
+          overridesInherited: true,
           roles: ['teacher'],
         },
       }),
@@ -182,6 +201,106 @@ describe('RulesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(rules.update).toHaveBeenCalled());
     expect(rules.update.mock.calls[0][0].values.condition).toEqual(condition);
+  }, 30000);
+
+  it('offers "every" only for conditions on several related records', async () => {
+    const condition = { $and: [{ code: { $eq: 'a' } }, { notes: { body: { $eq: 'b' } } }] };
+    rules.list.mockResolvedValue({ data: { data: [{ ...rule, condition }], meta: { count: 1 } } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit: Teachers edit' }));
+    // Fails when there is one for each row.
+    fireEvent.mouseDown(
+      await screen.findByRole('combobox', { name: 'Related records that must match' }, { timeout: 5000 }),
+    );
+    fireEvent.click(await screen.findByText('All', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(rules.update).toHaveBeenCalled());
+    expect(rules.update.mock.calls[0][0].values.condition).toEqual({
+      $and: [{ code: { $eq: 'a' } }, { notes: { body: { $eq: 'b', $every: true } } }],
+    });
+  }, 30000);
+
+  it('suggests existing rules for the same collection and action, and adds the roles to a reused one', async () => {
+    const other = { ...rule, id: '2', title: 'Teachers delete', actions: ['destroy'] };
+    roles.list.mockResolvedValue({ data: { data: ['teacher', 'assistant'].map((name) => ({ name, title: name })) } });
+    rules.list.mockResolvedValue({ data: { data: [rule, other], meta: { count: 2 } } });
+    renderPage();
+    await screen.findByText('Teachers edit');
+    fireEvent.click(screen.getByRole('button', { name: /Add rule/ }));
+    await screen.findByLabelText('Title');
+    await choose('Roles', 'assistant');
+    expect(screen.queryByText('Reuse an existing rule?')).toBeNull();
+    await choose('Collection', 'Students (students)');
+    fireEvent.click(await screen.findByRole('button', { name: 'Reuse: Teachers edit' }));
+    // The preselected actions are "get" and "list".
+    expect(screen.queryByRole('button', { name: 'Reuse: Teachers delete' })).toBeNull();
+    await screen.findByText(/You are reusing an existing rule/);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(rules.update).toHaveBeenCalled());
+    expect(rules.create).not.toHaveBeenCalled();
+    expect(rules.update.mock.calls[0][0]).toMatchObject({
+      filterByTk: '1',
+      values: { title: 'Teachers edit', actions: ['get', 'update'], roles: ['teacher', 'assistant'] },
+    });
+  }, 30000);
+
+  it('shows the effective permissions of a role', async () => {
+    const action = { action: 'get', allowed: true, fields: ['code'], conditional: true, denies: [] };
+    effective.get.mockResolvedValue({
+      data: {
+        data: {
+          role: 'teacher',
+          inherited: ['junior'],
+          snippets: ['pm.x'],
+          collections: [
+            {
+              dataSourceKey: 'main',
+              name: 'students',
+              actions: [{ ...action, sources: [{ role: 'junior', rule: 'Juniors read', isDefault: false }] }],
+            },
+          ],
+        },
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Effective permissions' }));
+    const drawer = within(await screen.findByRole('dialog'));
+    fireEvent.mouseDown(drawer.getByRole('combobox', { name: 'Role' }));
+    fireEvent.click(await screen.findByText('Teacher', { selector: '.ant-select-item-option-content' }));
+    expect(await drawer.findByText('pm.x')).toBeTruthy();
+    expect(effective.get).toHaveBeenCalledWith({ filterByTk: 'teacher' });
+    fireEvent.mouseEnter(drawer.getByText('View one record'));
+    expect((await screen.findByRole('tooltip')).textContent).toContain('junior: Juniors read');
+  }, 30000);
+
+  it('edits from which roles a role inherits, without offering a circle', async () => {
+    roles.list.mockResolvedValue({
+      data: { data: ['root', 'junior', 'senior', 'head'].map((name) => ({ name, title: name })) },
+    });
+    inheritance.list.mockResolvedValue({ data: { data: [{ roleName: 'senior', parents: ['junior'] }] } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Role inheritance' }));
+    const select = (role: string) => screen.findByRole('combobox', { name: `Inherits from: ${role}` });
+    const option = (role: string) =>
+      [...document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')]
+        .filter((item) => item.textContent === role)
+        .pop();
+    await waitFor(async () => expect(await select('junior')).toHaveProperty('disabled', false));
+
+    fireEvent.mouseDown(await select('junior'));
+    await waitFor(() => expect(option('head')).toBeTruthy());
+    expect(option('root')).toBeUndefined();
+    expect(option('senior').className).toContain('ant-select-item-option-disabled');
+    fireEvent.click(option('head'));
+    await waitFor(() =>
+      expect(inheritance.create).toHaveBeenCalledWith({ values: { roleName: 'junior', parents: ['head'] } }),
+    );
+    await waitFor(async () => expect(await select('senior')).toHaveProperty('disabled', false));
+
+    fireEvent.click(screen.getByLabelText('close', { selector: '.ant-select-selection-item-remove *' }));
+    await waitFor(() =>
+      expect(inheritance.update).toHaveBeenCalledWith({ filterByTk: 'senior', values: { parents: [] } }),
+    );
   }, 30000);
 
   it('keeps a condition that the visual editor cannot show', async () => {

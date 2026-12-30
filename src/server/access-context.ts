@@ -7,6 +7,8 @@ import type { Filter } from './rule-store';
 import type { AccessResolver, ReadAccess, ReadMode } from './access';
 import { recordKeys } from './access';
 import { forbidden, unknownPath } from './errors';
+import { denyConditions, type EveryCondition } from './deny-conditions';
+import { EVERY_OPERATOR, splitEvery } from './every-conditions';
 import { testVariable } from './variable-conditions';
 
 export interface ScopedRelation {
@@ -102,12 +104,41 @@ export class AccessContext {
     return testVariable(env[name], condition?.value);
   }
 
+  /** Prepares a condition that all related records must meet. */
+  async everyCondition(collection: Collection, path: string[], tests: unknown): Promise<EveryCondition> {
+    const relations = path.slice(0, -1);
+    const field = path[path.length - 1];
+    let related = collection;
+    for (const name of relations) {
+      const association = related.model.associations[name];
+      const target = association && collection.db.getCollectionByModelName(association.target.name);
+      if (!target || association.associationType === 'BelongsToArray') {
+        throw new Error(`$every is not available for "${path.join('.')}"`);
+      }
+      related = target;
+    }
+    const hasKeys = [collection, related].every(({ model }) => model.primaryKeyAttributes.length === 1);
+    if (!relations.length || !hasKeys || !related.model.rawAttributes[field]) {
+      throw new Error(`$every is not available for "${path.join('.')}"`);
+    }
+    const filter = (await this.parse(related, { [field]: tests })) as Filter;
+    return { collection, relationPath: relations.join('.'), related, filter };
+  }
+
   /** Tests a field of the current user with a query, so every operator works as it does for records. */
   private async matchesUser(path: string, value: unknown): Promise<boolean> {
     const mainDb: Database = this.ctx.app?.db ?? this.ctx.db;
     const userId = this.ctx.state.currentUser?.id;
     const users = mainDb.getCollection('users');
+    const { every, tests } = splitEvery(value);
     const names = path.split('.');
+    if (every && userId) {
+      const id = `user:${JSON.stringify([path, tests])}`;
+      denyConditions.setEvery(id, await this.everyCondition(users, names, tests));
+      return (
+        (await users.repository.count({ filter: { $and: [{ id: userId }, { id: { [EVERY_OPERATOR]: id } }] } })) > 0
+      );
+    }
     const last = names.pop() as string;
     const model = names.reduce<ModelStatic<Model> | undefined>(
       (item, name) => item?.associations[name]?.target,
@@ -117,7 +148,7 @@ export class AccessContext {
     if (!userId || !(model?.rawAttributes[last] || model?.associations[last])) {
       throw new Error(`the current user has no field "${path}"`);
     }
-    const condition = await this.parse(users, { [path]: value });
+    const condition = await this.parse(users, { [path]: tests });
     return (await users.repository.count({ filter: { $and: [{ id: userId }, condition as Filter] } })) > 0;
   }
 

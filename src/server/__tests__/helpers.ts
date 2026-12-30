@@ -1,6 +1,6 @@
 import type { Model } from '@nocobase/database';
 import { createMockServer, type MockServer } from '@nocobase/test';
-import { RULE_COLLECTION } from '../constants';
+import { INHERITANCE_COLLECTION, RULE_COLLECTION } from '../constants';
 import type PluginBetterAclServer from '../plugin';
 
 export const PLUGIN = '@bunnarin/plugin-better-acl';
@@ -116,6 +116,11 @@ export function createRule(app: MockServer, roles: string | string[], values: Re
     values: { title: `${values.effect || 'allow'} ${values.actions}`, roles: [roles].flat(), ...values },
   });
 }
+
+export const inherit = (app: MockServer, roleName: string, parents: string[]) =>
+  app.db
+    .getRepository(INHERITANCE_COLLECTION)
+    .updateOrCreate({ filterKeys: ['roleName'], values: { roleName, parents } });
 
 /** Allows reading a collection, replacing the previous rule from this helper. */
 export async function allowReading(

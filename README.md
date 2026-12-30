@@ -12,7 +12,7 @@ A rule belongs to one collection and can be used by many roles.
 - A role **with an allow rule** on a collection is governed by its rules alone. Actions that no rule allows are denied, including actions you did not think of. Disabling the rule does not bring the built-in permissions back; removing it does.
 - A deny rule always wins, also over an allow rule of another role of the user.
 
-Manage rules in the settings under **Users & Permissions > Permission rules**. The page is separate from **Roles & Permissions**, which still manages roles, menus, system permissions and the built-in permissions. It needs the `pm.better-acl.rules` permission. **Give that permission only to full administrators**, because its holders can write rules for their own role.
+Manage rules in the settings under **Users & Permissions > Permission rules**. The page is separate from **Roles & Permissions**, which still manages roles, menus, system permissions and the built-in permissions. It needs the `pm.better-acl.rules` permission. Its holders can only change roles within their own permissions, see [Escalation prevention](#escalation-prevention).
 
 Rules can also be managed through the `betterAclRules` resource:
 
@@ -40,6 +40,8 @@ POST /api/betterAclRules:create
 | `enabled` | `true` | |
 | `dataSourceKey` | `main` | Data source of the collection |
 | `maxPageSize` | `null` | Most records one list request may return. `null` means no limit |
+| `isDefault` | `false` | Applies to every role without its own or inherited permissions on the collection |
+| `overridesInherited` | `false` | For its actions, the roles of the rule inherit nothing on the collection |
 | `allowNewFields` | `false` | Add new fields to an allow rule when they are created (main data source only). Foreign keys are never added |
 
 A condition can have a variable on the left: a field of the current user (`{{$user.faculty.id}}`), the current role (`{{$nRole}}`) or an entry of "Variables and secrets" (`{{$env.NAME}}`). The same variables work on the right. If a variable no longer exists, an allow rule matches nothing and a deny rule blocks every record. This rule shows science students to users of faculty 1; a second rule can do the same for another faculty:
@@ -48,7 +50,52 @@ A condition can have a variable on the left: a field of the current user (`{{$us
 { "$and": [{ "{{$user.faculty.id}}": { "$eq": 1 } }, { "department": { "$eq": "science" } }] }
 ```
 
+A condition on related records holds as soon as **one** of them matches. Add `"$every": true` next to the operator, or choose "All" in front of the field on the page, to require that **all** of them match. This condition limits a rule to users who have no role above admin:
+
+```json
+{ "roles": { "higherThanAdmin": { "$isFalsy": true, "$every": true } } }
+```
+
+A record without related records meets such a condition. Add a "is not empty" condition on the relation to leave it out.
+
 `list` is also required for charts, aggregate queries, exports and to-many relations. Exports need `export` as well.
+
+## Inheritance and defaults
+
+**Role inheritance** on the rules page chooses which roles a role inherits from, also over several levels. A role inherits rules, built-in permissions, menus and plugin permissions. Circles and the `root` role are rejected.
+
+For each role and collection, the first of these that exists counts:
+
+1. Its own and inherited allow rules, and individual built-in permissions on the collection
+2. The default rules of the collection
+3. General built-in permissions, its own and inherited
+
+- A rule **adds** to what the role inherits. Inherited deny rules still apply.
+- A rule with "Replace inherited permissions" cuts off everything inherited on the collection for its actions, including deny rules. The deny rule still applies to a user who also has the other role directly.
+- Menus and plugin permissions can only be added to, not taken away from an heir.
+- Default rules never allow anything to visitors who are not signed in.
+- "Current role" in a condition means the role of the user, not the ones it inherits from.
+- If the saved inheritance is damaged, all access is denied for every role except `root`.
+
+After updating the plugin, run `yarn nocobase upgrade`. **Until the new table and columns exist, access is denied for every role except `root`.**
+
+## Escalation prevention
+
+Nobody except `root` can assign, remove or change a role that has more permissions than their own active role (or their combined roles in union mode). This covers user and role forms, relation actions, nested records, imports, departments, built-in permissions, rules and inheritance. The request fails with `ROLE_ESCALATION` and names a missing permission.
+
+- A role that is changed must be within the permissions of the user **before and after** the change. This also applies to their own role.
+- Deleting a user counts as removing their roles.
+- `root` can never be assigned, not even by `root`.
+- Compared are actions, fields, conditions, deny rules, page size limits, plugin permissions, visible menus and the general permissions for new collections.
+- Conditions count as equal only when the role's condition literally contains the user's own. In doubt the request is refused. Sharing one rule between roles avoids this. Conditions on the current role are never treated as equal.
+- This holds for each data source. After adding an external data source, `root` has to give the administrators' role permissions there before they can pass them on.
+- Someone who reduces their own role cannot widen it again.
+- Everyone may assign the default role, because new users get it anyway.
+- Workflows and other server code are not restricted.
+
+Some plugin permissions amount to full control, for example the plugin manager and workflows. A user who has them can work around these checks.
+
+**Effective permissions** on the rules page shows what a role may do in the end and where it comes from.
 
 ## Reading
 

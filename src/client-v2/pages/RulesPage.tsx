@@ -5,6 +5,8 @@ import { App, Button, Card, Select, Space, Switch, Table, Tag, Typography } from
 import type { ColumnsType } from 'antd/es/table';
 import React, { useState } from 'react';
 import { useT } from '../locale';
+import { EffectiveDrawer } from '../rules/EffectiveDrawer';
+import { InheritanceDrawer } from '../rules/InheritanceDrawer';
 import { RuleDrawer } from '../rules/RuleDrawer';
 import { ACTION_LABELS, type RoleOption, type RuleRecord } from '../rules/types';
 
@@ -18,7 +20,10 @@ export default function RulesPage() {
   const { api, dataSourceManager } = engine.context;
   const [page, setPage] = useState(1);
   const [roleName, setRoleName] = useState<string>();
-  const [editing, setEditing] = useState<{ rule?: RuleRecord } | null>(null);
+  const [editing, setEditing] = useState<{ rule?: RuleRecord; addedRoles?: string[] } | null>(null);
+
+  const [showInheritance, setShowInheritance] = useState(false);
+  const [showEffective, setShowEffective] = useState(false);
 
   const rules = useRequest(
     async () => {
@@ -107,9 +112,14 @@ export default function RulesPage() {
     {
       title: t('Roles'),
       dataIndex: 'roles',
-      render: (items: RoleOption[] = []) =>
-        items.length ? (
-          items.map((role) => <Tag key={role.name}>{roleTitle(role)}</Tag>)
+      render: (items: RoleOption[] = [], { isDefault }) =>
+        items.length || isDefault ? (
+          <>
+            {isDefault && <Tag color="blue">{t('Default')}</Tag>}
+            {items.map((role) => (
+              <Tag key={role.name}>{roleTitle(role)}</Tag>
+            ))}
+          </>
         ) : (
           <Typography.Text type="secondary">{t('None')}</Typography.Text>
         ),
@@ -174,9 +184,13 @@ export default function RulesPage() {
             setRoleName(name);
           }}
         />
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>
-          {t('Add rule')}
-        </Button>
+        <Space>
+          <Button onClick={() => setShowEffective(true)}>{t('Effective permissions')}</Button>
+          <Button onClick={() => setShowInheritance(true)}>{t('Role inheritance')}</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>
+            {t('Add rule')}
+          </Button>
+        </Space>
       </Space>
       <Table<RuleRecord>
         rowKey="id"
@@ -192,9 +206,17 @@ export default function RulesPage() {
           onChange: setPage,
         }}
       />
+      {showEffective && <EffectiveDrawer roles={roles.data ?? NO_ROLES} onClose={() => setShowEffective(false)} />}
+      {showInheritance && (
+        <InheritanceDrawer roles={roles.data ?? NO_ROLES} onClose={() => setShowInheritance(false)} />
+      )}
       {editing && (
         <RuleDrawer
+          // The form keeps the values it was opened with.
+          key={editing.rule?.id ?? 'new'}
           rule={editing.rule}
+          addedRoles={editing.addedRoles}
+          onReuse={(rule, addedRoles) => setEditing({ rule, addedRoles })}
           roles={roles.data ?? NO_ROLES}
           onClose={() => setEditing(null)}
           onSaved={() => {

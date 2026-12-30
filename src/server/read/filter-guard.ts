@@ -1,6 +1,7 @@
 import type { Collection } from '@nocobase/database';
 import { isPlainObject } from '@nocobase/utils';
 import { DENIED_BY_OPERATOR } from '../deny-conditions';
+import { EVERY_OPERATOR, VIOLATES_OPERATOR } from '../every-conditions';
 import { VARIABLE_CONDITION_OPERATOR } from '../variable-conditions';
 import type { Filter } from '../rule-store';
 import type { ReadAccess } from '../access';
@@ -8,7 +9,15 @@ import { forbidden, unknownPath } from '../errors';
 import type { AccessContext, ScopedRelation } from '../access-context';
 
 // These operators compare with another column or bind value, which would sidestep the field checks.
-const DENIED_OPERATORS = new Set(['$col', '$placeholder', '$values', DENIED_BY_OPERATOR, VARIABLE_CONDITION_OPERATOR]);
+const DENIED_OPERATORS = new Set([
+  '$col',
+  '$placeholder',
+  '$values',
+  DENIED_BY_OPERATOR,
+  VARIABLE_CONDITION_OPERATOR,
+  EVERY_OPERATOR,
+  VIOLATES_OPERATOR,
+]);
 
 const isObject = (value: unknown): value is Filter => isPlainObject(value);
 

@@ -1,5 +1,5 @@
 import type { MockServer } from '@nocobase/test';
-import { RULE_COLLECTION } from '../constants';
+import { INHERITANCE_COLLECTION, RULE_COLLECTION } from '../constants';
 import { createApp, createRole, createRule, createSchool, createUser } from './helpers';
 
 /** Sends the requests of the settings page as a user who only has the permission for that page. */
@@ -11,9 +11,14 @@ describe('settings page requests', () => {
     await createSchool(app);
     await createRole(app, 'teacher');
     await createRole(app, 'assistant');
-    await app.db
-      .getRepository('roles')
-      .create({ values: { name: 'manager', strategy: { actions: [] }, snippets: ['pm.better-acl.rules'] } });
+    await app.db.getRepository('roles').create({
+      values: {
+        name: 'manager',
+        // Nobody can change roles that have more permissions than they have.
+        strategy: { actions: ['view', 'create', 'update', 'export'] },
+        snippets: ['pm.better-acl.rules'],
+      },
+    });
   });
 
   afterEach(() => app.destroy());
@@ -67,6 +72,21 @@ describe('settings page requests', () => {
     expect((await teacher.resource('students').list()).status).toBe(403);
     expect((await rules.destroy({ filterByTk: id })).status).toBe(200);
     expect(await codes()).toEqual(['S1', 'S2']);
+  });
+
+  it('edits role inheritance', async () => {
+    const manager = await createUser(app, ['manager']);
+    const teacher = await createUser(app, ['teacher']);
+    const inheritance = manager.resource(INHERITANCE_COLLECTION);
+    const save = async (request: Promise<{ status: number }>) => (await request).status;
+    expect(await save(inheritance.create({ values: { roleName: 'teacher', parents: ['assistant'] } }))).toBe(200);
+    expect((await inheritance.list({ paginate: false })).body.data).toMatchObject([
+      { roleName: 'teacher', parents: ['assistant'] },
+    ]);
+    expect(await save(inheritance.create({ values: { roleName: 'assistant', parents: ['teacher'] } }))).not.toBe(200);
+    expect(await save(inheritance.update({ filterByTk: 'teacher', values: { parents: [] } }))).toBe(200);
+    expect((await inheritance.list()).body.data[0].parents).toEqual([]);
+    expect((await teacher.resource(INHERITANCE_COLLECTION).list()).status).toBe(403);
   });
 
   it('is closed without the permission', async () => {

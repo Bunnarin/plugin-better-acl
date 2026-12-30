@@ -18,6 +18,7 @@ import { useT } from '../locale';
 import { ConditionEditor, type ConditionEditorRef } from './ConditionEditor';
 import type { ConditionFilter } from './condition';
 import { foreignKeysOf } from './fields';
+import { SimilarRules } from './SimilarRules';
 import { ACTION_LABELS, needsFields, type RoleOption, RULE_ACTIONS, type RuleRecord } from './types';
 
 type FormValues = Omit<RuleRecord, 'id' | 'condition' | 'roles'> & { roles: string[]; wholeRecord: boolean };
@@ -25,6 +26,10 @@ type FormValues = Omit<RuleRecord, 'id' | 'condition' | 'roles'> & { roles: stri
 interface RuleDrawerProps {
   /** Undefined adds a new rule. */
   rule?: RuleRecord;
+  /** Roles to add to an existing rule that is reused. */
+  addedRoles?: string[];
+  /** Opens an existing rule instead of the new one. */
+  onReuse: (rule: RuleRecord, roles: string[]) => void;
   roles: RoleOption[];
   onClose: () => void;
   onSaved: () => void;
@@ -49,11 +54,13 @@ export function toRuleValues(values: FormValues, condition: ConditionFilter | nu
     fields: hasFields ? values.fields ?? [] : null,
     maxPageSize: allow && values.actions.includes('list') ? values.maxPageSize ?? null : null,
     allowNewFields: allow && hasFields && values.dataSourceKey === 'main' && Boolean(values.allowNewFields),
+    isDefault: Boolean(values.isDefault),
+    overridesInherited: Boolean(values.overridesInherited),
     roles: values.roles ?? [],
   };
 }
 
-export function RuleDrawer({ rule, roles, onClose, onSaved }: RuleDrawerProps) {
+export function RuleDrawer({ rule, addedRoles, onReuse, roles, onClose, onSaved }: RuleDrawerProps) {
   const t = useT();
   const engine = useFlowEngine();
   const [form] = Form.useForm<FormValues>();
@@ -71,9 +78,9 @@ export function RuleDrawer({ rule, roles, onClose, onSaved }: RuleDrawerProps) {
       ...rule,
       fields: rule.fields ?? undefined,
       wholeRecord: !rule.fields,
-      roles: (rule.roles ?? []).map(({ name }) => name),
+      roles: [...new Set([...(rule.roles ?? []).map(({ name }) => name), ...(addedRoles ?? [])])],
     };
-  }, [rule]);
+  }, [rule, addedRoles]);
 
   // The watched values are undefined on the first render only.
   const watched: Partial<FormValues> = Form.useWatch([], form) ?? initialValues;
@@ -152,6 +159,14 @@ export function RuleDrawer({ rule, roles, onClose, onSaved }: RuleDrawerProps) {
       }
     >
       {messageHolder}
+      {addedRoles && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 24 }}
+          message={t('You are reusing an existing rule. Your roles were added. Other changes affect all of its roles.')}
+        />
+      )}
       <Form form={form} layout="vertical" initialValues={initialValues}>
         <Form.Item name="title" label={t('Title')} rules={[{ ...required[0], whitespace: true }]}>
           <Input />
@@ -172,17 +187,24 @@ export function RuleDrawer({ rule, roles, onClose, onSaved }: RuleDrawerProps) {
           message={
             allow
               ? t(
-                'Roles with an allow rule lose their built-in permissions on this collection. They can only do what their rules allow.',
-              )
+                  'Roles with an allow rule lose their built-in permissions on this collection. They can only do what their rules allow.',
+                )
               : t('A deny rule always wins, also over allow rules of other roles.')
           }
         />
-        <Form.Item name="roles" label={t('Roles')} extra={t('Without a role, the rule has no effect.')}>
+        <Form.Item name="roles" label={t('Roles')} style={{ marginBottom: 8 }}>
           <Select
             mode="multiple"
             filterOption={matches}
             options={roles.map(({ name, title }) => ({ value: name, label: title ? engine.translate(title) : name }))}
           />
+        </Form.Item>
+        <Form.Item name="isDefault" valuePropName="checked">
+          <Checkbox>
+            {t(
+              'This is a collecction-based rule: default for roles without their own or inherited permissions on this collection',
+            )}
+          </Checkbox>
         </Form.Item>
         <Form.Item
           name="dataSourceKey"
@@ -212,6 +234,21 @@ export function RuleDrawer({ rule, roles, onClose, onSaved }: RuleDrawerProps) {
         </Form.Item>
         <Form.Item name="actions" label={t('Actions')} rules={required}>
           <Checkbox.Group options={RULE_ACTIONS.map((value) => ({ value, label: t(ACTION_LABELS[value]) }))} />
+        </Form.Item>
+        {!rule && dataSourceKey && collectionName && actions?.length > 0 && (
+          <SimilarRules
+            dataSourceKey={dataSourceKey}
+            collectionName={collectionName}
+            actions={actions}
+            onReuse={(item) => onReuse(item, form.getFieldValue('roles') ?? [])}
+          />
+        )}
+        <Form.Item
+          name="overridesInherited"
+          valuePropName="checked"
+          extra={t('Otherwise the rule adds to them. Only replacing can lift an inherited deny rule.')}
+        >
+          <Checkbox>{t('Replace inherited permissions for these actions')}</Checkbox>
         </Form.Item>
         {!allow && (
           <Form.Item name="wholeRecord" label={t('Applies to')}>

@@ -3,6 +3,8 @@ import { mockDatabase } from '@nocobase/test';
 import betterAclRules from '../collections/better-acl-rules';
 import betterAclRulesRoles from '../collections/better-acl-rules-roles';
 import { isForeignKeyField } from '../foreign-keys';
+import { expandRoles, validateParents } from '../inheritance';
+import { mapEveryConditions } from '../every-conditions';
 import { validateRule } from '../rule-store';
 import { testVariable } from '../variable-conditions';
 import { prefixFilter } from '../read/filter-guard';
@@ -41,6 +43,10 @@ describe('helpers', () => {
       { actions: [] },
       { actions: ['view'] },
       { actions: ['associate'] },
+      { condition: { code: { $eq: 'a', $every: true } } },
+      { condition: { roles: { name: { $eq: 'a', $every: 1 } } } },
+      { condition: { roles: { name: { $every: true } } } },
+      { condition: { $not: { roles: { name: { $eq: 'a', $every: true } } } } },
       { condition: { $not: { '{{$user.id}}': 1 } } },
       { condition: { class: { '{{$user.id}}': 1 } } },
       { condition: { '{{$date.now}}': 'x' } },
@@ -51,6 +57,37 @@ describe('helpers', () => {
       { maxPageSize: 1.5 },
     ]) {
       expect(validateRule({ ...valid, ...invalid })).toEqual(expect.any(String));
+    }
+  });
+
+  it('separates conditions with $every from the others', () => {
+    const replace = (path: string[], tests: unknown) => ({ every: [path.join('.'), tests] });
+    const condition = { a: 1, 'roles.name': { $eq: 'x', $every: true }, roles: { b: 2, c: { $eq: 3, $every: false } } };
+    expect(mapEveryConditions({ $or: [condition] }, replace)).toEqual({
+      $or: [{ $and: [{ a: 1 }, { every: ['roles.name', { $eq: 'x' }] }, { roles: { b: 2, c: { $eq: 3 } } }] }],
+    });
+  });
+
+  it('expands inherited roles and rejects circles', () => {
+    const parents = new Map([
+      ['a', ['b', 'c']],
+      ['b', ['d']],
+      ['c', ['d']],
+    ]);
+    expect(expandRoles(parents, ['a'])).toEqual(['a', 'b', 'c', 'd']);
+    expect(expandRoles(parents, ['d'])).toEqual(['d']);
+    expect(validateParents(parents, 'd', ['e'])).toBeNull();
+    // Replacing the parents of a role ignores its previous ones.
+    expect(validateParents(parents, 'a', ['b'])).toBeNull();
+    for (const [role, names] of [
+      ['d', ['a']],
+      ['a', ['a']],
+      ['a', ['root']],
+      ['root', ['a']],
+      ['a', 'b'],
+      ['', []],
+    ]) {
+      expect(validateParents(parents, role, names)).toEqual(expect.any(String));
     }
   });
 

@@ -4,7 +4,7 @@ import type { Collection, Database } from '@nocobase/database';
 import { assign } from '@nocobase/utils';
 import type { Association } from 'sequelize';
 import type { RuleAction } from './constants';
-import { excludeDenied } from './deny-conditions';
+import { denyConditions, excludeDenied } from './deny-conditions';
 import { isForeignKeyField } from './foreign-keys';
 import type { Filter, Rule, RuleStore } from './rule-store';
 import { matchNothing, queryCondition } from './variable-conditions';
@@ -34,6 +34,18 @@ export interface Grant {
 
 export interface Permission {
   allows: Grant[];
+  denies: Rule[];
+}
+
+/** Where the permissions of one role on a collection come from, including the roles it inherits from. */
+interface Sources {
+  /** The role or an inherited one has allow rules or individual built-in permissions on the collection. */
+  governed: boolean;
+  rules: { role: string; rule: Rule }[];
+  /** Roles with individual built-in permissions on the collection. */
+  individual: string[];
+  /** Roles whose general built-in permissions count when nothing more specific does. */
+  general: string[];
   denies: Rule[];
 }
 
@@ -83,7 +95,7 @@ function largestLimit(limits: (number | null)[]) {
 }
 
 /** Within a role the strictest page size counts; a user with several roles gets the most generous one. */
-function pageSizeLimit(allows: Grant[]) {
+export function pageSizeLimit(allows: Grant[]) {
   const byRole = new Map<string, number | null>();
   for (const { role, maxPageSize } of allows) {
     const previous = byRole.get(role);
@@ -141,6 +153,25 @@ export function recordFilter(
   return allOf([...conditions.values(), ...relevant.map((rule) => excludeDenied(collection, rule.id))]);
 }
 
+/** The fields that may be read, or null for every field. */
+export function toReadFields(collection: Collection, { allows, denies }: Permission): string[] | null {
+  // A list returns the same columns for every row, so a field denied on some records is left out of all of them.
+  const denied = new Set(denies.flatMap((rule) => [...(rule.fields || [])]));
+  if (!denied.size && allows.some((grant) => !grant.fields)) {
+    return null;
+  }
+  const names = allows.some((grant) => !grant.fields)
+    ? allFields(collection)
+    : allows.flatMap((grant) => [...(grant.fields as Set<string>)]);
+  const { rawAttributes, associations } = collection.model;
+  return [
+    ...new Set([
+      ...names.filter((name) => (rawAttributes[name] || associations[name]) && !denied.has(name)),
+      ...recordKeys(collection),
+    ]),
+  ];
+}
+
 export class AccessResolver {
   private readonly builtInCan: ACL['can'];
 
@@ -160,50 +191,103 @@ export class AccessResolver {
     return (this.dataSource.collectionManager as SequelizeCollectionManager)?.db;
   }
 
+  /** Whether rules have a say in what the roles may do with the collection. */
   isManaged(roles: string[], collectionName: string) {
-    return !roles.includes('root') && this.store.isManaged(this.dataSource.name, roles, collectionName);
+    if (roles.includes('root')) {
+      return false;
+    }
+    const { name } = this.dataSource;
+    return (
+      this.store.failed ||
+      this.store.expand(roles).some((role) => this.store.rulesOf(name, role, collectionName).length) ||
+      (this.store.defaultsOf(name, collectionName).length > 0 &&
+        roles.some((role) => !this.store.expand([role]).some((item) => this.hasIndividual(item, collectionName))))
+    );
+  }
+
+  private hasIndividual(role: string, collectionName: string) {
+    return Boolean(this.dataSource.acl.getRole(role)?.getResource(collectionName));
   }
 
   /**
-   * Collects the rules of all roles. A role with an allow rule on a collection is governed by its rules alone; otherwise
-   * its built-in permission counts as allowed. Deny rules of any role always apply.
+   * A role adds to what it inherits. Its rules that replace inherited permissions cut off everything that comes from
+   * other roles for their actions, including deny rules.
+   */
+  private sources(
+    role: string,
+    collectionName: string,
+    action: string,
+    hasIndividual = (item: string) => this.hasIndividual(item, collectionName),
+  ): Sources {
+    const rules = this.store.rulesOf(this.dataSource.name, role, collectionName);
+    const active = rules.filter((rule) => rule.enabled && rule.actions.has(action as RuleAction));
+    const inherited = active.some((rule) => rule.overridesInherited)
+      ? []
+      : this.store.parentsOf(role).map((parent) => this.sources(parent, collectionName, action, hasIndividual));
+    const hasAllowRule = rules.some((rule) => rule.effect === 'allow');
+    const individual = !hasAllowRule && hasIndividual(role);
+    return {
+      governed: hasAllowRule || individual || inherited.some((item) => item.governed),
+      rules: [
+        ...active.filter((rule) => rule.effect === 'allow').map((rule) => ({ role, rule })),
+        ...inherited.flatMap((item) => item.rules),
+      ],
+      individual: [...(individual ? [role] : []), ...inherited.flatMap((item) => item.individual)],
+      general: [role, ...inherited.flatMap((item) => item.general)],
+      denies: [...active.filter((rule) => rule.effect === 'deny'), ...inherited.flatMap((item) => item.denies)],
+    };
+  }
+
+  /**
+   * Collects the permissions of all roles. For each role, the first of these that exists on the collection counts: its
+   * own and inherited allow rules or individual built-in permissions, the default rules, its general built-in
+   * permissions. Deny rules of any role always apply.
    */
   permission(
     roles: string[],
     collection: Collection,
     action: RuleAction,
     builtInGrant = (role: string) => this.builtInGrant(role, collection, action),
+    hasIndividual?: (role: string) => boolean,
   ): Permission {
-    const permission: Permission = { allows: [], denies: [] };
     if (this.store.failed) {
-      return permission;
+      return { allows: [], denies: [] };
     }
+    const defaults = this.store.defaultsOf(this.dataSource.name, collection.name);
+    const activeDefaults = defaults.filter((rule) => rule.enabled && rule.actions.has(action));
+    const allows = new Map<string, Grant>();
+    const denies = new Set<Rule>();
+    const allow = (role: string, rule: Rule) =>
+      allows.set(`${role}:${rule.id}`, {
+        role,
+        rule,
+        condition: this.ruleCondition(rule, collection),
+        fields: rule.fields,
+        maxPageSize: rule.maxPageSize,
+      });
+    const allowBuiltIn = (role: string) => {
+      const grant = builtInGrant(role);
+      if (grant) {
+        allows.set(role, grant);
+      }
+    };
     for (const role of roles) {
-      const rules = this.store.rulesOf(this.dataSource.name, role, collection.name);
-      permission.denies.push(
-        ...rules.filter((rule) => rule.enabled && rule.effect === 'deny' && rule.actions.has(action)),
-      );
-      const allowRules = rules.filter((rule) => rule.effect === 'allow');
-      if (allowRules.length) {
-        const own = allowRules.filter((rule) => rule.enabled && rule.actions.has(action));
-        permission.allows.push(
-          ...own.map((rule) => ({
-            role,
-            rule,
-            condition: this.ruleCondition(rule, collection),
-            fields: rule.fields,
-            maxPageSize: rule.maxPageSize,
-          })),
-        );
+      const sources = this.sources(role, collection.name, action, hasIndividual);
+      sources.denies.forEach((rule) => denies.add(rule));
+      if (sources.governed) {
+        sources.rules.forEach((item) => allow(item.role, item.rule));
+        sources.individual.forEach(allowBuiltIn);
+        continue;
+      }
+      activeDefaults.filter((rule) => rule.effect === 'deny').forEach((rule) => denies.add(rule));
+      // Requests without a user must not get access because of a default.
+      if (role !== 'anonymous' && defaults.some((rule) => rule.effect === 'allow')) {
+        activeDefaults.filter((rule) => rule.effect === 'allow').forEach((rule) => allow(role, rule));
       } else {
-        const grant = builtInGrant(role);
-        if (grant) {
-          permission.allows.push(grant);
-        }
+        sources.general.forEach(allowBuiltIn);
       }
     }
-    permission.denies = [...new Set(permission.denies)];
-    return permission;
+    return { allows: [...allows.values()], denies: [...denies] };
   }
 
   private ruleCondition(rule: Rule, collection: Collection): Filter | null {
@@ -230,12 +314,8 @@ export class AccessResolver {
 
   /** Built-in permissions never apply to the records that store links, so roles without an allow rule may link freely. */
   linkRecordPermission(roles: string[], links: Collection, action: 'create' | 'destroy'): Permission {
-    return this.permission(roles, links, action, (role) => ({
-      role,
-      condition: null,
-      fields: null,
-      maxPageSize: null,
-    }));
+    const free = (role: string): Grant => ({ role, condition: null, fields: null, maxPageSize: null });
+    return this.permission(roles, links, action, free, () => false);
   }
 
   private builtInGrant(role: string, collection: Collection, action: string): Grant | null {
@@ -293,31 +373,14 @@ export class AccessResolver {
     if (filter === false) {
       return null;
     }
-    // A list returns the same columns for every row, so a field denied on some records is left out of all of them.
-    const denied = new Set(permission.denies.flatMap((rule) => [...(rule.fields || [])]));
-    const { allows } = permission;
-    const names = allows.some((grant) => !grant.fields)
-      ? denied.size
-        ? allFields(collection)
-        : null
-      : allows.flatMap((grant) => [...(grant.fields as Set<string>)]);
-    const { rawAttributes, associations } = collection.model;
-    return {
-      fields:
-        names &&
-        new Set([
-          ...names.filter((name) => (rawAttributes[name] || associations[name]) && !denied.has(name)),
-          ...recordKeys(collection),
-        ]),
-      filter,
-      maxPageSize: pageSizeLimit(allows),
-    };
+    const fields = toReadFields(collection, permission);
+    return { fields: fields && new Set(fields), filter, maxPageSize: pageSizeLimit(permission.allows) };
   }
 
-  private can(options: CanOptions): CanResult | null {
-    const roles = options.role ? [options.role] : options.roles || [];
+  can(options: CanOptions): CanResult | null {
+    const roles = this.ownRoles(options.role ? [options.role] : options.roles || []);
     if (!this.isManaged(roles, options.resource)) {
-      return this.builtInCan(options);
+      return this.inheritedCan(options, roles);
     }
     const action = this.dataSource.acl.resolveActionAlias(options.action);
     // Aggregate queries ask for `view` without a request resource. They read many records, so they need list access.
@@ -333,7 +396,33 @@ export class AccessResolver {
     if (WRITE_ACTIONS[action]) {
       return this.writeResult(options, roles, action);
     }
-    return this.store.failed ? null : this.builtInCan(options);
+    return this.store.failed ? null : this.inheritedCan(options, roles);
+  }
+
+  /** Requests pass the inherited roles as well. They count only through the role that inherits them. */
+  private ownRoles(roles: string[]): string[] {
+    const own = denyConditions.getOwnRoles();
+    if (own?.every((role) => roles.includes(role))) {
+      const expanded = this.store.expand(own);
+      if (roles.every((role) => expanded.includes(role))) {
+        return own;
+      }
+    }
+    return roles.filter((role) => !roles.some((other) => other !== role && this.store.expand([other]).includes(role)));
+  }
+
+  /** The built-in permissions, including those of inherited roles. */
+  private inheritedCan(options: CanOptions, roles: string[]): CanResult | null {
+    if (roles.includes('root') || !roles.some((role) => this.store.parentsOf(role).length)) {
+      return this.builtInCan(options);
+    }
+    const names = roles.flatMap((role) => {
+      const { individual, general } = this.sources(role, options.resource, options.action);
+      return individual.length ? individual : general;
+    });
+    // Core lets a `role` key replace each of the roles, even when it is undefined.
+    const { role: _role, ...rest } = options;
+    return this.builtInCan({ ...rest, roles: [...new Set(names)] });
   }
 
   private readResult(options: CanOptions, roles: string[], access: ReadAccess | null): CanResult | null {

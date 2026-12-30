@@ -1,6 +1,8 @@
-import type { Database, Model } from '@nocobase/database';
+import type { Database, Model, Transaction } from '@nocobase/database';
 import { isPlainObject } from '@nocobase/utils';
-import { RULE_ACTIONS, RULE_COLLECTION, type RuleAction } from './constants';
+import { INHERITANCE_COLLECTION, RULE_ACTIONS, RULE_COLLECTION, type RuleAction } from './constants';
+import { mapEveryConditions, splitEvery } from './every-conditions';
+import { expandRoles, type RoleParents, validateParents } from './inheritance';
 import { mapVariableConditions, type Variables } from './variable-conditions';
 
 export type Filter = Record<string, unknown>;
@@ -19,6 +21,8 @@ export interface Rule {
   /** Null means every field. Only deny rules may leave it empty. */
   fields: Set<string> | null;
   maxPageSize: number | null;
+  isDefault: boolean;
+  overridesInherited: boolean;
 }
 
 const FIELD_ACTIONS = ['get', 'list', 'create', 'update', 'export'];
@@ -53,7 +57,13 @@ export function validateRule(row: Record<string, unknown>): string | null {
   }
   if (row.condition) {
     try {
-      mapVariableConditions(row.condition as Filter, () => ({}));
+      mapEveryConditions(
+        mapVariableConditions(row.condition as Filter, (_variable, value) => {
+          splitEvery(value);
+          return {};
+        }),
+        () => ({}),
+      );
     } catch (error) {
       return (error as Error).message;
     }
@@ -72,6 +82,8 @@ function toRule(data: Record<string, unknown>, invalid: boolean): Rule {
     message: (data.message as string) || null,
     dataSourceKey: String(data.dataSourceKey || 'main'),
     collectionName: String(data.collectionName),
+    isDefault: Boolean(data.isDefault),
+    overridesInherited: Boolean(data.overridesInherited),
   };
   if (invalid) {
     // A rule that cannot be understood must not open access, so it blocks its collection until it is fixed.
@@ -100,6 +112,7 @@ function toRule(data: Record<string, unknown>, invalid: boolean): Rule {
 export class RuleStore {
   private rules = new Map<string, Rule>();
   private byTarget = new Map<string, Rule[]>();
+  private parents: RoleParents = new Map();
   failed = false;
 
   constructor(
@@ -113,11 +126,16 @@ export class RuleStore {
     return JSON.stringify([dataSourceKey, roleName, collectionName]);
   }
 
-  async reload() {
+  async reload(transaction?: Transaction) {
     try {
-      const rows: Model[] = await this.db.getRepository(RULE_COLLECTION).find({ appends: ['roles'], sort: ['id'] });
+      const rows: Model[] = await this.db.getRepository(RULE_COLLECTION).find({
+        appends: ['roles'],
+        sort: ['id'],
+        transaction,
+      });
       const rules = new Map<string, Rule>();
       const byTarget = new Map<string, Rule[]>();
+      const parents = await this.loadParents(transaction);
       for (const row of rows) {
         const data = row.toJSON() as Record<string, unknown>;
         const reason = validateRule(data);
@@ -133,12 +151,35 @@ export class RuleStore {
       }
       this.rules = rules;
       this.byTarget = byTarget;
+      this.parents = parents;
       this.failed = false;
     } catch (error) {
       // Falling back to the built-in grants could expose restricted data.
       this.failed = true;
       this.onError('better-acl: rules could not be loaded; access is denied for every role except root', error);
     }
+  }
+
+  /** Throws on invalid rows: ignoring a parent could drop its deny rules. */
+  private async loadParents(transaction?: Transaction) {
+    const parents: RoleParents = new Map();
+    for (const row of (await this.db.getRepository(INHERITANCE_COLLECTION).find({ transaction })) as Model[]) {
+      const reason = validateParents(parents, row.get('roleName'), row.get('parents'));
+      if (reason) {
+        throw new Error(`invalid inheritance: ${reason}`);
+      }
+      parents.set(row.get('roleName') as string, row.get('parents') as string[]);
+    }
+    return parents;
+  }
+
+  parentsOf(role: string) {
+    return this.parents.get(role) || [];
+  }
+
+  /** The roles and every role that they inherit from. */
+  expand(roles: string[]) {
+    return expandRoles(this.parents, roles);
   }
 
   get(ruleId: string) {
@@ -149,18 +190,23 @@ export class RuleStore {
     return this.byTarget.get(this.key(dataSourceKey, roleName, collectionName)) || [];
   }
 
+  /** The rules for roles that have no other permissions on the collection. */
+  defaultsOf(dataSourceKey: string, collectionName: string): Rule[] {
+    return [...this.rules.values()].filter(
+      (rule) => rule.isDefault && rule.dataSourceKey === dataSourceKey && rule.collectionName === collectionName,
+    );
+  }
+
+  /** Every rule that can matter to the roles, including inherited and default rules. */
   rulesOfRoles(roles: string[]): Rule[] {
-    const found = new Set<Rule>();
+    const names = this.expand(roles);
+    const found = new Set([...this.rules.values()].filter((rule) => rule.isDefault));
     for (const [key, rules] of this.byTarget) {
-      if (roles.includes(JSON.parse(key)[1])) {
+      if (names.includes(JSON.parse(key)[1])) {
         rules.forEach((rule) => found.add(rule));
       }
     }
     return [...found];
-  }
-
-  isManaged(dataSourceKey: string, roles: string[], collectionName: string) {
-    return this.failed || roles.some((role) => this.rulesOf(dataSourceKey, role, collectionName).length > 0);
   }
 
   managedCollections(dataSourceKey: string, roles: string[]) {

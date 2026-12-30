@@ -255,22 +255,25 @@ The rule engine moves here from Phase 3, because write and relation permissions 
 1. Collection default policy as fallback.
 2. Inheritance graph with cycle rejection on save, and `append`/`override`.
 3. Cache invalidation across cluster nodes for inheritance edits.
-4. A converter from built-in scopes to rules, with a dry-run report.
+
+> **Done.** The converter from built-in scopes to rules was dropped at the user's request. The default policy and `append`/`override` are the rule options `isDefault` and `overridesInherited`.
 
 **Unit tests:** diamond and cyclic graphs; both modes; precedence.
-**Integration tests:** union roles with inherited denies; results equal before and after conversion; PostgreSQL as well as SQLite.
+**Integration tests:** union roles with inherited denies; PostgreSQL as well as SQLite.
 
 ### Phase 4: escalation prevention, UI and configuration
 
 1. A conservative subset check covering data policy, snippets, general permissions and routes.
 2. Enforced on every path: `users:create/update` with roles, `users.roles` and `roles.users` add/set/remove/toggle, default-role changes, role, policy and inheritance edits, and department roles. `root` can never be assigned through the API.
-3. UI: an inheritance editor and an "effective permissions" view. The rule editor was moved forward and ships with Phase 2, for both the v1 and v2 settings.
+3. UI: an "effective permissions" view. The inheritance editor shipped with Phase 3 and the rule editor with Phase 2, for both the v1 and v2 settings.
 4. `roles:check` additions, so buttons match the server.
 
 **Unit tests:** subset check, including "cannot prove, so refuse"; editor components.
 **Integration tests:** gaps 13 and 14; each path above, self-edit and other-edit; equal permissions allowed; root unaffected; a UI pass with a restricted role.
 
 > **Changed after Q9:** there are no `associate` and `deassociate` actions. Many-to-many links follow the `create` and `destroy` rules of the link collection.
+
+> **Done.** Item 4 was already part of Phase 2. The checks run on the changed rows inside the transaction, not on the request, so new paths are covered as well.
 
 ## 8. Current limitations
 
@@ -296,8 +299,13 @@ The rule engine moves here from Phase 3, because write and relation permissions 
 **General**
 
 - Collections of data sources that are not SQL databases are closed to a role with a rule on them.
+- `$every` needs a single key column on the collection and on the related collection. Each condition with it looks at related records on its own: two of them do not have to be met by the same record. It is not available for the current role or for settings variables.
 - The settings page shows a condition as JSON when the condition builder cannot show all of it.
-- The permission to manage rules allows editing rules for one's own role until Phase 4.
+- When a role inherits from several roles, permissions on a collection from one of them take precedence over general permissions from another.
+- The list of custom request buttons for the current role does not include inherited roles; sending the request does.
+- The escalation check does not compare custom request permissions, UI button visibility, AI employee access or whether new menus are shown automatically.
+- For actors other than `root`, a write to the permission tables outside a transaction is refused. The core action `dataSources.roles:update` works this way, so the plugin runs its own version of it.
+- When a change is refused, the built-in permissions in memory can hold it for a moment before they are restored.
 
 ## 9. Test environment
 

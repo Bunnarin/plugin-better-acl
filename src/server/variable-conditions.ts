@@ -1,6 +1,7 @@
 import type { Collection } from '@nocobase/database';
 import { Op } from '@nocobase/database';
 import { isPlainObject } from '@nocobase/utils';
+import { EVERY_OPERATOR, mapEveryConditions } from './every-conditions';
 import type { Filter, Rule } from './rule-store';
 
 /**
@@ -108,15 +109,39 @@ export function queryCondition(rule: Rule, collection: Collection, env: Variable
     return null;
   }
   let index = 0;
-  return mapVariableConditions(resolveEnv(rule.condition, env), () =>
+  const condition = mapVariableConditions(resolveEnv(rule.condition, env), () =>
     variableResult(collection, `${rule.id}:${index++}`),
   );
+  let every = 0;
+  return mapEveryConditions(condition, () => ({
+    [anyColumn(collection)]: { [EVERY_OPERATOR]: `${rule.id}:${every++}` },
+  }));
 }
+
+export interface EveryRelatedCondition {
+  id: string;
+  path: string[];
+  tests: unknown;
+}
+
+export function everyConditions(rule: Rule, env: Variables): EveryRelatedCondition[] {
+  const found: EveryRelatedCondition[] = [];
+  if (rule.condition) {
+    // Conditions on variables decide about `$every` themselves.
+    const condition = mapVariableConditions(resolveEnv(rule.condition, env), () => ({}));
+    mapEveryConditions(condition, (path, tests) => {
+      found.push({ id: `${rule.id}:${found.length}`, path, tests });
+      return {};
+    });
+  }
+  return found;
+}
+
+const anyColumn = ({ model }: Collection) => model.primaryKeyAttribute ?? Object.keys(model.rawAttributes)[0];
 
 /** Any column will do, because the operator does not look at its value. An unknown id matches nothing. */
 function variableResult(collection: Collection, id: string): Filter {
-  const column = collection.model.primaryKeyAttribute ?? Object.keys(collection.model.rawAttributes)[0];
-  return { [column]: { [VARIABLE_CONDITION_OPERATOR]: id } };
+  return { [anyColumn(collection)]: { [VARIABLE_CONDITION_OPERATOR]: id } };
 }
 
 export const matchNothing = (collection: Collection) => variableResult(collection, 'none');

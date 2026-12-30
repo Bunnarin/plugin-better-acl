@@ -246,9 +246,18 @@ export function createRolesCheck(app: Application, store: RuleStore, getResolver
       return;
     }
     for (const dataSource of app.dataSourceManager.dataSources.values()) {
-      const managed = store.managedCollections(dataSource.name, roles);
+      const resolver = getResolver(dataSource.name);
       const role = dataSource.name === 'main' ? ctx.body : ctx.bodyMeta?.dataSources?.[dataSource.name];
-      if (!managed.length || !role || !getResolver(dataSource.name)) {
+      if (!resolver || !role) {
+        continue;
+      }
+      const collections = store.managedCollections(dataSource.name, roles);
+      const managed = new Set(collections.filter((name) => resolver.isManaged(roles, name)));
+      if (roles.some((name) => store.parentsOf(name).length)) {
+        // The built-in answer merges inherited roles as if the user had them, without the order of precedence.
+        ((role.resources || []) as string[]).forEach((name) => managed.add(name));
+      }
+      if (!managed.size) {
         continue;
       }
       role.actions = { ...role.actions };

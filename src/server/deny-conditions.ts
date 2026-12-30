@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import type { Collection, Database } from '@nocobase/database';
 import { FilterParser, Op } from '@nocobase/database';
+import { EVERY_OPERATOR, VIOLATES_OPERATOR } from './every-conditions';
 import type { Filter } from './rule-store';
 import { always, never, VARIABLE_CONDITION_OPERATOR } from './variable-conditions';
 
@@ -17,7 +18,20 @@ interface DenyCondition {
 
 type DenyConditions = Map<string, DenyCondition>;
 
-const current = new AsyncLocalStorage<{ conditions?: DenyConditions; variableConditions?: Map<string, boolean> }>();
+/** Holds for a record when all records at the end of the relation path match the filter. */
+export interface EveryCondition {
+  collection: Collection;
+  relationPath: string;
+  related: Collection;
+  filter: Filter;
+}
+
+const current = new AsyncLocalStorage<{
+  conditions?: DenyConditions;
+  variableConditions?: Map<string, boolean>;
+  every?: Map<string, EveryCondition>;
+  ownRoles?: string[];
+}>();
 
 /**
  * Conditions of the user's deny rules, resolved once per request. The storage starts at the outermost middleware, because
@@ -27,6 +41,21 @@ export const denyConditions = {
   run: <T>(callback: () => Promise<T>) => current.run({}, callback),
   isActive: () => Boolean(current.getStore()),
   get: () => current.getStore()?.conditions,
+  /** The roles of the request, without the roles that they inherit from. */
+  getOwnRoles: () => current.getStore()?.ownRoles,
+  setOwnRoles(roles: string[]) {
+    const store = current.getStore();
+    if (store) {
+      store.ownRoles = roles;
+    }
+  },
+  getEvery: (id: string) => current.getStore()?.every?.get(id),
+  setEvery(id: string, condition: EveryCondition) {
+    const store = current.getStore();
+    if (store) {
+      store.every = (store.every ?? new Map()).set(id, condition);
+    }
+  },
   matchesVariable: (id: string) => current.getStore()?.variableConditions?.get(id) ?? false,
   set(conditions: DenyConditions, variableConditions: Map<string, boolean>) {
     const store = current.getStore();
@@ -95,7 +124,26 @@ function selectKeys(collection: Collection, filter: Filter): string {
 }
 
 export function registerDenyOperator(db: Database) {
+  const literal = (sql: string) => db.sequelize.literal(`(${sql})`);
   db.registerOperators({
+    [EVERY_OPERATOR]: (id: string) => {
+      const every = denyConditions.getEvery(id);
+      if (!every) {
+        return never;
+      }
+      const path = `${every.relationPath}.${every.related.model.primaryKeyAttribute}`;
+      return { [Op.notIn]: literal(selectKeys(every.collection, { [path]: { [VIOLATES_OPERATOR]: id } })) };
+    },
+    [VIOLATES_OPERATOR]: (id: string) => {
+      const every = denyConditions.getEvery(id);
+      if (!every) {
+        return always;
+      }
+      // A record without related records has none that violate the condition.
+      return {
+        [Op.and]: [{ [Op.not]: null }, { [Op.notIn]: literal(selectKeys(every.related, every.filter)) }],
+      };
+    },
     [VARIABLE_CONDITION_OPERATOR]: (id: string) => (denyConditions.matchesVariable(id) ? always : never),
     [DENIED_BY_OPERATOR]: (ruleId: string) => {
       const condition = denyConditions.get()?.get(ruleId);
@@ -104,7 +152,7 @@ export function registerDenyOperator(db: Database) {
         return { [Op.in]: [] };
       }
       // NOT IN stays correct for empty values and for relations with several records, unlike a negated condition.
-      return { [Op.notIn]: db.sequelize.literal(`(${selectKeys(condition.collection, condition.filter)})`) };
+      return { [Op.notIn]: literal(selectKeys(condition.collection, condition.filter)) };
     },
   } as never);
 }

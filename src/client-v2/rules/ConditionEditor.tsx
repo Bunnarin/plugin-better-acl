@@ -14,12 +14,13 @@ import {
   FlowModelProvider,
   type MetaTreeNode,
   observable,
+  observer,
   type PropertyMeta,
   type PropertyMetaOrFactory,
   randomId,
   useFlowEngine,
 } from '@nocobase/flow-engine';
-import { Input, Typography } from 'antd';
+import { Input, Select, Typography } from 'antd';
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import { type Translate, useT } from '../locale';
 import {
@@ -68,6 +69,20 @@ const TEXT_OPERATORS = [
   { value: '$empty', label: 'is empty', noValue: true },
   { value: '$notEmpty', label: 'is not empty', noValue: true },
 ];
+
+/** Whether a path such as `record.roles.name` can lead to several related records. */
+function hasManyRecords(roots: Record<string, Collection | undefined>, path: string) {
+  const [root, ...names] = (path || '').split('.');
+  let collection = roots[root];
+  for (const name of names) {
+    const field = collection?.getField(name);
+    if (field && ['hasMany', 'belongsToMany'].includes(field.type)) {
+      return true;
+    }
+    collection = field?.targetCollection;
+  }
+  return false;
+}
 
 function hasOperator(roots: Record<string, FilterOption[]>, { path, operator }: ConditionItem) {
   const [root, first, ...rest] = path.split('.');
@@ -124,11 +139,12 @@ function conditionTree(engine: FlowEngine, collection: Collection, roles: RoleOp
 
 interface VisualEditorProps {
   collection: Collection;
+  users?: Collection;
   roles: RoleOption[];
   group: ConditionGroup;
 }
 
-function VisualEditor({ collection, roles, group }: VisualEditorProps) {
+function VisualEditor({ collection, users, roles, group }: VisualEditorProps) {
   const t = useT();
   const engine = useFlowEngine();
   const [model, setModel] = useState<FlowModel>();
@@ -157,20 +173,49 @@ function VisualEditor({ collection, roles, group }: VisualEditorProps) {
         .filter(({ name }) => ['user', 'role', '$env'].includes(name))
         .map((node) => (node.name === 'role' ? node : { ...node, selectable: false }));
     };
-    return function RuleConditionItem({ value }: { value: VariableFilterItemValue }) {
+    return observer(function RuleConditionItem({
+      value,
+    }: {
+      value: VariableFilterItemValue & Pick<ConditionItem, 'every'>;
+    }) {
+      const hasMany = hasManyRecords({ record: collection, user: users }, value.path);
+      useEffect(() => {
+        if (!hasMany && value.every) {
+          value.every = false;
+        }
+      }, [hasMany, value]);
       return (
         <FlowModelProvider model={model}>
-          <VariableFilterItem
-            value={value}
-            model={model}
-            rightAsVariable
-            rightMetaTree={variables}
-            rightVariableConverters={variableConverters}
-          />
+          <div style={{ display: 'flex', gap: 8 }}>
+            {hasMany && (
+              <Select
+                aria-label={t('Related records that must match')}
+                style={{ flex: '0 0 72px' }}
+                popupMatchSelectWidth={false}
+                value={value.every ? 'every' : 'any'}
+                options={[
+                  { value: 'any', label: t('Any') },
+                  { value: 'every', label: t('All') },
+                ]}
+                onChange={(match) => {
+                  value.every = match === 'every';
+                }}
+              />
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <VariableFilterItem
+                value={value}
+                model={model}
+                rightAsVariable
+                rightMetaTree={variables}
+                rightVariableConverters={variableConverters}
+              />
+            </div>
+          </div>
         </FlowModelProvider>
       );
-    };
-  }, [model]);
+    });
+  }, [model, collection, users, t]);
 
   return FilterItem ? <FilterGroup value={group} FilterItem={FilterItem} /> : null;
 }
@@ -185,7 +230,11 @@ export const ConditionEditor = forwardRef<ConditionEditorRef, ConditionEditorPro
     const userOptions = useFilterOptions(users);
     const [group] = useState<ConditionGroup | null>(() => {
       const roots = { record: options, user: userOptions };
-      const parsed = filterToGroup(initialValue, (item) => hasOperator(roots, item));
+      const parsed = filterToGroup(
+        initialValue,
+        (item) =>
+          hasOperator(roots, item) && (!item.every || hasManyRecords({ record: collection, user: users }, item.path)),
+      );
       return parsed && observable(parsed);
     });
     const [json, setJson] = useState(() => JSON.stringify(initialValue ?? {}, null, 2));
@@ -196,7 +245,7 @@ export const ConditionEditor = forwardRef<ConditionEditorRef, ConditionEditorPro
     ]);
 
     if (group) {
-      return <VisualEditor collection={collection} roles={roles} group={group} />;
+      return <VisualEditor collection={collection} users={users} roles={roles} group={group} />;
     }
     return (
       <>
