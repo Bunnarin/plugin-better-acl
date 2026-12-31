@@ -3,6 +3,7 @@ import { Plugin } from '@nocobase/server';
 import { AccessResolver } from './access';
 import { INHERITANCE_COLLECTION, NAMESPACE, RULE_COLLECTION, RULE_ROLE_COLLECTION } from './constants';
 import { DENIED_BY_OPERATOR, denyConditions, registerDenyOperator } from './deny-conditions';
+import { createDuplicateAction } from './duplicate-role';
 import { checkPolicy } from './checks';
 import type { AccessError } from './errors';
 import { isForeignKeyField } from './foreign-keys';
@@ -98,6 +99,11 @@ export class PluginBetterAclServer extends Plugin {
     const restore = async () => (await this.loadPolicy()).restore(this.dataSources);
     this.app.resourceManager.use(createEscalationGuard(load, restore), { tag: 'better-acl-escalation', after: 'acl' });
     watchRoles(this.db);
+    // Whoever may manage roles may use every action of this resource.
+    this.app.resourceManager.registerActionHandler(
+      'roles:duplicate',
+      createDuplicateAction(() => this.dataSources),
+    );
     this.app.resourceManager.define({
       name: 'betterAclEffective',
       actions: {

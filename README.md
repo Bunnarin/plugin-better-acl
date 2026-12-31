@@ -45,6 +45,15 @@ A record without related records meets such a condition. Add a "is not empty" co
 
 `list` is also required for charts, aggregate queries, exports and to-many relations. Exports need `export` as well.
 
+## Duplicating a role
+
+Select a role under **Effective permissions** and choose **Duplicate role**. The copy gets the same built-in permissions in every data source, rules, inherited roles, menus, button permissions and other links that plugins store for roles.
+
+- Not copied: the users and departments of the role, being the default role, and links from the roles to your own collections.
+- Rules are not doubled. The new role is added to the rules of the original, so editing such a rule changes both roles.
+- A condition that names the original role ("Current role is ...") does not match the copy.
+- It needs the permission to manage roles, and only someone who has all permissions of the original can copy it. `root` cannot be copied.
+
 ## Uploaded files
 
 A file link (`/files/...`) leads to the address of the file itself (`/storage/uploads/...`), which NocoBase opens for every signed-in user. This plugin applies the rules of the file collection there too: a user needs "View one record" or list access to the file's record.
@@ -90,7 +99,7 @@ Nobody except `root` can assign, remove or change a role that has more permissio
 
 Some plugin permissions amount to full control, for example the plugin manager and workflows. A user who has them can work around these checks.
 
-**Effective permissions** on the rules page shows what a role may do in the end and where it comes from. A tree shows all roles, with the roles that inherit from a role below it. Select a role there to see its permissions and to choose the roles it inherits from.
+**Effective permissions** on the rules page shows what a role may do in the end and where it comes from. A tree shows all roles, with the roles that inherit from a role below it. Select a role there to see its permissions, edit its description and choose the roles it inherits from.
 
 ## Checks
 

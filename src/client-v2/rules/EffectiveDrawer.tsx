@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import React, { useCallback, useState } from 'react';
 import { useT } from '../locale';
+import { DuplicateRole } from './DuplicateRole';
 import { descendantsOf } from './inheritance';
 import { RoleTree } from './RoleTree';
 import {
@@ -29,12 +30,13 @@ interface EffectiveDrawerProps {
   roles: RoleOption[];
   onClose: () => void;
   onInheritanceChange: () => void;
+  onRolesChange: () => Promise<unknown>;
 }
 
 const NO_ROWS: RoleInheritance[] = [];
 
 /** Shows what a role may do in the end, and edits from which roles it inherits. */
-export function EffectiveDrawer({ roles, onClose, onInheritanceChange }: EffectiveDrawerProps) {
+export function EffectiveDrawer({ roles, onClose, onInheritanceChange, onRolesChange }: EffectiveDrawerProps) {
   const t = useT();
   const engine = useFlowEngine();
   const { api, dataSourceManager } = engine.context;
@@ -83,6 +85,24 @@ export function EffectiveDrawer({ roles, onClose, onInheritanceChange }: Effecti
     setSaving(false);
     refresh();
   };
+  const description = roles.find(({ name }) => name === roleName)?.description ?? '';
+  const saveDescription = async (value: string) => {
+    const text = value.trim();
+    if (text === description) {
+      return;
+    }
+    try {
+      await api.resource('roles').update({ filterByTk: roleName, values: { description: text || null } });
+      await onRolesChange();
+    } catch {
+      // The API client already shows the reason.
+      messageApi.error(t('The description was not saved'));
+    }
+  };
+  const showCopy = async (name: string) => {
+    await Promise.all([onRolesChange(), inheritance.refreshAsync()]);
+    setRoleName(name);
+  };
   const collectionTitle = (dataSourceKey: string, name: string) =>
     dataSourceManager.getCollection(dataSourceKey, name)?.title ?? name;
 
@@ -119,12 +139,38 @@ export function EffectiveDrawer({ roles, onClose, onInheritanceChange }: Effecti
   );
   const renderRole = () => (
     <>
-      <Typography.Title level={5}>{title(roleName)}</Typography.Title>
+      <Flex justify="space-between" align="center" style={{ marginBottom: 8 }}>
+        <Typography.Title level={5} style={{ margin: 0 }}>
+          {title(roleName)}
+        </Typography.Title>
+        <DuplicateRole roleName={roleName} title={title(roleName)} onDuplicated={showCopy} />
+      </Flex>
       <Descriptions
         column={1}
         size="small"
         style={{ marginBottom: 16 }}
         items={[
+          {
+            key: 'description',
+            label: t('Description'),
+            children: (
+              <Typography.Text
+                // Editing ends when another role is selected.
+                key={roleName}
+                type={description ? undefined : 'secondary'}
+                style={{ width: '100%' }}
+                editable={{
+                  text: description,
+                  tooltip: t('Edit description'),
+                  // The column holds 255 characters.
+                  maxLength: 255,
+                  onChange: saveDescription,
+                }}
+              >
+                {description || t('None')}
+              </Typography.Text>
+            ),
+          },
           {
             key: 'parents',
             label: t('Inherits from'),

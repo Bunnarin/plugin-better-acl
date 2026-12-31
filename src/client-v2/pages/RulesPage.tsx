@@ -46,7 +46,9 @@ export default function RulesPage() {
     checks.refresh();
   };
   const roles = useRequest(async () => {
-    const response = await api.resource('roles').list({ paginate: false, fields: ['name', 'title'], sort: ['title'] });
+    const response = await api
+      .resource('roles')
+      .list({ paginate: false, fields: ['name', 'title', 'description'], sort: ['title'] });
     // Rules never restrict root.
     return (response.data.data as RoleOption[]).filter(({ name }) => name !== 'root');
   });
@@ -233,6 +235,10 @@ export default function RulesPage() {
           roles={roles.data ?? NO_ROLES}
           onClose={() => setShowEffective(false)}
           onInheritanceChange={checks.refresh}
+          onRolesChange={() => {
+            refresh();
+            return roles.refreshAsync();
+          }}
         />
       )}
       {editing && (

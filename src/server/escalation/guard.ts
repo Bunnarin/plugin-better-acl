@@ -20,7 +20,7 @@ const DEFINITIONS = [
   INHERITANCE_COLLECTION,
 ];
 /** Tables that say who has a role. */
-const ASSIGNMENTS = ['rolesUsers', 'departmentsRoles', 'departmentsUsers'];
+export const ASSIGNMENTS = ['rolesUsers', 'departmentsRoles', 'departmentsUsers'];
 /** Older names of built-in resources. */
 const ALIASES = ['rolesResources', 'rolesResourcesActions', 'rolesResourcesScopes'];
 
@@ -190,6 +190,19 @@ function checkAssignment({ actorRoles, before }: GuardedRequest, role: string, i
   if (missing) {
     refuse(role, missing);
   }
+}
+
+/**
+ * For work on a role that the actor could also assign. The steps in between are not checked: a copy that does not have all
+ * of its rules yet can look stronger than the original.
+ */
+export async function runForOwnRole<T>(role: string, callback: () => Promise<T>): Promise<T> {
+  const request = current();
+  if (!request) {
+    throw new Error('The permissions of the user are not known');
+  }
+  checkAssignment(request, role, false);
+  return requests.exit(callback);
 }
 
 /** Every role that changes must be within the permissions of the actor, both before and after the change. */

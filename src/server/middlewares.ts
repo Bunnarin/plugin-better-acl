@@ -4,7 +4,7 @@ import type { Application } from '@nocobase/server';
 import { AccessContext } from './access-context';
 import type { AccessResolver, ReadAccess, ReadMode } from './access';
 import { EXPORT_ACTIONS } from './access';
-import { AccessError, forbidden, unknownPath } from './errors';
+import { forbidden, unknownPath } from './errors';
 import { guardFilter } from './read/filter-guard';
 import { pruneRelations } from './read/prune';
 import { type AggregateQuery, guardAggregateQuery, selectionPath } from './read/query-guard';

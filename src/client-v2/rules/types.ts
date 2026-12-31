@@ -19,6 +19,7 @@ export const ACTION_LABELS: Record<RuleAction, string> = {
 export interface RoleOption {
   name: string;
   title?: string;
+  description?: string | null;
 }
 
 /** The roles that a role inherits from. */

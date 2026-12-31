@@ -24,7 +24,7 @@ const rule: RuleRecord = {
 };
 
 const rules = { list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), destroy: vi.fn() };
-const roles = { list: vi.fn() };
+const roles = { list: vi.fn(), update: vi.fn(), duplicate: vi.fn() };
 const inheritance = { list: vi.fn(), create: vi.fn(), update: vi.fn() };
 const effective = { get: vi.fn(), check: vi.fn() };
 const resources = { betterAclEffective: effective, roles, betterAclRules: rules, betterAclInheritance: inheritance };
@@ -334,6 +334,61 @@ describe('RulesPage', () => {
     expect(effective.get).toHaveBeenCalledWith({ filterByTk: 'teacher' });
     fireEvent.mouseEnter(drawer.getByText('View one record'));
     expect((await screen.findByRole('tooltip')).textContent).toContain('junior: Juniors read');
+  }, 30000);
+
+  it('edits the description of a role', async () => {
+    const saved = { name: 'teacher', title: 'Teacher', description: null as string | null };
+    roles.list.mockImplementation(async () => ({ data: { data: [{ ...saved }] } }));
+    roles.update.mockImplementation(async ({ values }) => Object.assign(saved, values));
+    effective.get.mockResolvedValue({
+      data: { data: { role: 'teacher', inherited: [], snippets: ['pm.x'], collections: [] } },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Effective permissions' }));
+    const drawer = within(await screen.findByRole('dialog'));
+    fireEvent.click(await drawer.findByText('Teacher', { selector: '.ant-tree-title' }));
+    const edit = async (value: string) => {
+      fireEvent.click(await drawer.findByRole('button', { name: 'Edit description' }));
+      const input = document.querySelector('.ant-typography-edit-content textarea') as HTMLTextAreaElement;
+      const before = input.value;
+      fireEvent.change(input, { target: { value } });
+      fireEvent.blur(input);
+      return before;
+    };
+    expect(await edit(' Grades students ')).toBe('');
+    expect(await drawer.findByText('Grades students')).toBeTruthy();
+    expect(await edit('')).toBe('Grades students');
+    await waitFor(() =>
+      expect(roles.update.mock.calls.map(([{ values }]) => values.description)).toEqual(['Grades students', null]),
+    );
+    expect(roles.update).toHaveBeenLastCalledWith({ filterByTk: 'teacher', values: { description: null } });
+  }, 30000);
+
+  it('duplicates a role and shows the copy', async () => {
+    const names = ['teacher'];
+    roles.list.mockImplementation(async () => ({ data: { data: names.map((name) => ({ name, title: name })) } }));
+    roles.duplicate.mockRejectedValueOnce(new Error('taken')).mockImplementation(async () => {
+      names.push('r_new');
+      return { data: { data: { name: 'r_new' } } };
+    });
+    effective.get.mockImplementation(async ({ filterByTk }) => ({
+      data: { data: { role: filterByTk, inherited: [], snippets: [], collections: [] } },
+    }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Effective permissions' }));
+    const drawer = within(await screen.findByRole('dialog'));
+    fireEvent.click(await drawer.findByText('teacher', { selector: '.ant-tree-title' }));
+    fireEvent.click(await drawer.findByRole('button', { name: 'Duplicate role' }));
+    const input = (await screen.findByLabelText('Name of the new role')) as HTMLInputElement;
+    expect(input.value).toBe('teacher (copy)');
+    fireEvent.change(input, { target: { value: 'Assistant' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
+    await waitFor(() => expect(roles.duplicate).toHaveBeenCalledTimes(1));
+    // The form is still there after a failure.
+    await waitFor(() => expect(document.querySelector('.ant-btn-loading')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
+    await waitFor(() => expect(document.querySelector('.ant-tree-node-selected')?.textContent).toBe('r_new'));
+    expect(roles.duplicate).toHaveBeenLastCalledWith({ filterByTk: 'teacher', values: { title: 'Assistant' } });
   }, 30000);
 
   it('shows the inheritance as a tree and edits it, without offering a circle', async () => {

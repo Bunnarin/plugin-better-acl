@@ -27,7 +27,9 @@ describe('settings page requests', () => {
     const manager = await createUser(app, ['manager']);
     const teacher = await createUser(app, ['teacher']);
     const rules = manager.resource(RULE_COLLECTION);
-    const roles = await manager.resource('roles').list({ paginate: false, fields: ['name', 'title'], sort: ['title'] });
+    const roles = await manager
+      .resource('roles')
+      .list({ paginate: false, fields: ['name', 'title', 'description'], sort: ['title'] });
     expect(roles.body.data.map(({ name }) => name)).toContain('teacher');
 
     const values = {
