@@ -79,7 +79,6 @@ export class AccessContext {
     }
     const mainDb = this.ctx.app?.db ?? this.ctx.db;
     return parseJsonTemplate(structuredClone(filter), {
-      collection,
       state,
       timezone: this.ctx.get?.('x-timezone') || undefined,
       userProvider: createUserProvider({ db: mainDb, currentUser: state?.currentUser }),
