@@ -26,6 +26,15 @@
   "publishConfig": {
     "access": "public"
   },
+  "files": [
+    "dist",
+    "client.js",
+    "client.d.ts",
+    "client-v2.js",
+    "client-v2.d.ts",
+    "server.js",
+    "server.d.ts"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/bunnarin/plugin-better-acl.git"
